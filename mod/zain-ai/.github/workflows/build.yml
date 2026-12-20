@@ -1,0 +1,33 @@
+name: Build Zain AI Forge 1.20.1
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.5
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      - name: Build Mod JAR
+        run: gradle build --no-daemon
+
+      - name: Upload compiled Forge JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: zain-ai-forge-1.20.1-jar
+          path: build/libs/*.jar

@@ -1,0 +1,567 @@
+package com.zainai.client;
+
+import com.zainai.ai.GeminiConnectionStatus;
+import com.zainai.building.BuildPlan;
+import com.zainai.data.MemoryEntry;
+import com.zainai.data.SkillType;
+import com.zainai.data.ZainPersonality;
+import com.zainai.network.C2SRequestSyncPacket;
+import com.zainai.network.C2SZainBuildActionPacket;
+import com.zainai.network.C2SZainCommandPacket;
+import com.zainai.network.ModNetwork;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+import javax.swing.JFileChooser;
+import javax.swing.SwingUtilities;
+import javax.swing.filechooser.FileNameExtensionFilter;
+import java.io.File;
+import java.nio.file.Path;
+import java.util.List;
+
+/**
+ * Complete 4-tab in-game Forge GUI for Zain AI:
+ *  - Talk: real chat transcript (English & Urdu), text send, Mic ON/OFF, Mute, Reconnect, Disconnect,
+ *          live volume bar, API connection status.
+ *  - Actions: Follow, Stay, Explore, Return, Mine, Farm, Craft, Autonomous toggle, live HP/Hunger/Mood.
+ *  - Build: Pick reference image (.png/.jpg), pick multiple video frames, analyze design,
+ *           material list, Approve & Build / Cancel buttons matching the 3D preview.
+ *  - Memory: Friendship score & tier, personal goals, recent memories, and all 6 Skill XP bars.
+ */
+public class ZainScreen extends Screen {
+    private enum Tab { TALK, ACTIONS, BUILD, MEMORY, KEY }
+
+    private static final int PANEL_W = 300;
+    private static final int PANEL_H = 224;
+
+    private Tab activeTab = Tab.TALK;
+    private int left;
+    private int top;
+    private EditBox chatInput;
+    private EditBox buildPromptInput;
+    private EditBox apiKeyInput;
+    private String keyFeedback = "";
+    private int chatScrollOffset = 0;
+
+    public ZainScreen() {
+        super(Component.translatable("gui.zainai.title"));
+    }
+
+    @Override
+    protected void init() {
+        super.init();
+        ModNetwork.CHANNEL.sendToServer(new C2SRequestSyncPacket());
+        this.left = (this.width - PANEL_W) / 2;
+        this.top = (this.height - PANEL_H) / 2;
+        rebuildTabWidgets();
+    }
+
+    private void switchTab(Tab next) {
+        this.activeTab = next;
+        this.clearWidgets();
+        rebuildTabWidgets();
+    }
+
+    private void rebuildTabWidgets() {
+        // 5 compact tabs: Talk, Actions, Build, Memory, Key
+        int tabW = 55;
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.talk"),
+            b -> switchTab(Tab.TALK)).bounds(left + 6, top + 24, tabW, 18).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.actions"),
+            b -> switchTab(Tab.ACTIONS)).bounds(left + 64, top + 24, tabW, 18).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.build"),
+            b -> switchTab(Tab.BUILD)).bounds(left + 122, top + 24, tabW, 18).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.memory"),
+            b -> switchTab(Tab.MEMORY)).bounds(left + 180, top + 24, tabW, 18).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.key"),
+            b -> switchTab(Tab.KEY)).bounds(left + 238, top + 24, 56, 18).build());
+
+        switch (activeTab) {
+            case TALK -> buildTalkTab();
+            case ACTIONS -> buildActionsTab();
+            case BUILD -> buildBuildTab();
+            case MEMORY -> buildMemoryTab();
+            case KEY -> buildKeyTab();
+        }
+    }
+
+    private void buildTalkTab() {
+        chatInput = new EditBox(this.font, left + 10, top + PANEL_H - 52, 224, 18, Component.literal("Message"));
+        chatInput.setMaxLength(256);
+        chatInput.setHint(Component.literal("Talk in English or Urdu..."));
+        addRenderableWidget(chatInput);
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.send"), b -> {
+            String text = chatInput.getValue().trim();
+            if (!text.isEmpty()) {
+                ClientZainCache.sendPlayerChat(text);
+                chatInput.setValue("");
+            }
+        }).bounds(left + 238, top + PANEL_H - 52, 52, 18).build());
+
+        // Real Voice / Live API Controls: Mic / Mute, Reconnect, Disconnect
+        boolean liveRunning = ClientZainCache.getLiveClient().getCapture().isRunning();
+        boolean muted = ClientZainCache.getLiveClient().getCapture().isMuted();
+        String micLabel = !liveRunning ? "Start Mic" : (muted ? "Unmute" : "Mute Mic");
+
+        addRenderableWidget(Button.builder(Component.literal(micLabel), b -> {
+            ClientZainCache.toggleMuteOrStartVoice();
+            switchTab(Tab.TALK);
+        }).bounds(left + 10, top + PANEL_H - 28, 86, 18).build());
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.reconnect"), b -> {
+            ClientZainCache.connectVoiceSession();
+            switchTab(Tab.TALK);
+        }).bounds(left + 102, top + PANEL_H - 28, 88, 18).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Disconnect"), b -> {
+            ClientZainCache.disconnectVoice();
+            switchTab(Tab.TALK);
+        }).bounds(left + 196, top + PANEL_H - 28, 94, 18).build());
+    }
+
+    private void buildActionsTab() {
+        int col1 = left + 12;
+        int col2 = left + 108;
+        int col3 = left + 204;
+        int bw = 86;
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.follow"),
+            b -> sendCmd(C2SZainCommandPacket.Action.FOLLOW, "")).bounds(col1, top + 76, bw, 20).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.stay"),
+            b -> sendCmd(C2SZainCommandPacket.Action.STAY, "")).bounds(col2, top + 76, bw, 20).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.explore"),
+            b -> sendCmd(C2SZainCommandPacket.Action.EXPLORE, "")).bounds(col3, top + 76, bw, 20).build());
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.mine"),
+            b -> sendCmd(C2SZainCommandPacket.Action.MINE, "ore")).bounds(col1, top + 100, bw, 20).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.farm"),
+            b -> sendCmd(C2SZainCommandPacket.Action.FARM, "")).bounds(col2, top + 100, bw, 20).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.craft"),
+            b -> sendCmd(C2SZainCommandPacket.Action.CRAFT, "torch")).bounds(col3, top + 100, bw, 20).build());
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.return"),
+            b -> sendCmd(C2SZainCommandPacket.Action.RETURN, "")).bounds(col1, top + 124, bw, 20).build());
+
+        addRenderableWidget(Button.builder(
+            Component.translatable(ClientZainCache.autonomous ? "gui.zainai.btn.auto_on" : "gui.zainai.btn.auto_off"),
+            b -> {
+                sendCmd(C2SZainCommandPacket.Action.TOGGLE_AUTONOMOUS, "");
+                ClientZainCache.autonomous = !ClientZainCache.autonomous;
+                switchTab(Tab.ACTIONS);
+            }).bounds(col2, top + 124, 182, 20).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Tunnel Mine"),
+            b -> sendCmd(C2SZainCommandPacket.Action.MINE, "tunnel")).bounds(col1, top + 148, bw, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Mine Iron"),
+            b -> sendCmd(C2SZainCommandPacket.Action.MINE, "iron")).bounds(col2, top + 148, bw, 20).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.backpack"),
+            b -> {
+                sendCmd(C2SZainCommandPacket.Action.OPEN_BACKPACK, "");
+                this.onClose();
+            }).bounds(col3, top + 148, bw, 20).build());
+    }
+
+    private void buildBuildTab() {
+        buildPromptInput = new EditBox(this.font, left + 12, top + 52, PANEL_W - 24, 18, Component.literal("Design prompt"));
+        buildPromptInput.setMaxLength(160);
+        buildPromptInput.setHint(Component.literal("e.g. cozy cottage, watchtower, night shelter"));
+        addRenderableWidget(buildPromptInput);
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.pick_image"),
+            b -> openFilePicker(false)).bounds(left + 12, top + 76, 88, 20).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.pick_frames"),
+            b -> openFilePicker(true)).bounds(left + 106, top + 76, 88, 20).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.analyze"),
+            b -> ClientZainCache.analyzeSelectedMediaAsync(buildPromptInput.getValue())).bounds(left + 200, top + 76, 88, 20).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Quick Shelter"),
+            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "shelter")).bounds(left + 12, top + 102, 88, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Cottage Plan"),
+            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "cottage")).bounds(left + 106, top + 102, 88, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Watchtower"),
+            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "watchtower")).bounds(left + 200, top + 102, 88, 18).build());
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.approve_build"),
+            b -> ModNetwork.CHANNEL.sendToServer(new C2SZainBuildActionPacket(C2SZainBuildActionPacket.Action.APPROVE)))
+            .bounds(left + 12, top + PANEL_H - 28, 134, 20).build());
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.cancel_build"),
+            b -> ModNetwork.CHANNEL.sendToServer(new C2SZainBuildActionPacket(C2SZainBuildActionPacket.Action.CANCEL)))
+            .bounds(left + 154, top + PANEL_H - 28, 134, 20).build());
+    }
+
+    private void buildMemoryTab() {
+        addRenderableWidget(Button.builder(Component.literal("Refresh"),
+            b -> ModNetwork.CHANNEL.sendToServer(new C2SRequestSyncPacket()))
+            .bounds(left + PANEL_W - 76, top + PANEL_H - 26, 66, 18).build());
+    }
+
+    private void buildKeyTab() {
+        apiKeyInput = new EditBox(this.font, left + 12, top + 72, PANEL_W - 24, 18, Component.literal("Gemini API Key"));
+        apiKeyInput.setMaxLength(256);
+        apiKeyInput.setHint(Component.literal("Paste your Gemini API key here..."));
+        // Visually mask typed/pasted characters so the key is never exposed on screen
+        apiKeyInput.setFormatter((text, offset) ->
+            net.minecraft.util.FormattedCharSequence.forward("*".repeat(text.length()), net.minecraft.network.chat.Style.EMPTY));
+        addRenderableWidget(apiKeyInput);
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.save_key"), b -> saveKeyFromInput())
+            .bounds(left + 12, top + 94, 134, 18).build());
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.clear_key"), b -> {
+            ClientZainCache.disconnectVoice();
+            boolean deleted = com.zainai.ai.GeminiApiKeyProvider.clearLocalKey();
+            keyFeedback = deleted ? "Local saved key removed." : "No local saved key found.";
+            if (apiKeyInput != null) apiKeyInput.setValue("");
+        }).bounds(left + 154, top + 94, 134, 18).build());
+
+        addRenderableWidget(Button.builder(
+            Component.literal("Lang: " + ClientZainCache.getLanguageLabel()),
+            b -> {
+                ClientZainCache.cycleLanguagePreference();
+                switchTab(Tab.KEY);
+            }).bounds(left + 12, top + 118, 134, 18).build());
+
+        addRenderableWidget(Button.builder(
+            Component.literal("Mic: " + ClientZainCache.getSelectedMicLabel()),
+            b -> {
+                ClientZainCache.cycleMicDevice();
+                switchTab(Tab.KEY);
+            }).bounds(left + 154, top + 118, 134, 18).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Vol -"), b -> {
+            ClientZainCache.adjustVolume(-10);
+            switchTab(Tab.KEY);
+        }).bounds(left + 12, top + 140, 44, 18).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Vol +"), b -> {
+            ClientZainCache.adjustVolume(10);
+            switchTab(Tab.KEY);
+        }).bounds(left + 106, top + 140, 44, 18).build());
+
+        addRenderableWidget(Button.builder(
+            Component.literal("Voice: " + ClientZainCache.getVoicePresetLabel()),
+            b -> {
+                ClientZainCache.cycleVoicePreset();
+                switchTab(Tab.KEY);
+            }).bounds(left + 154, top + 140, 134, 18).build());
+
+        addRenderableWidget(Button.builder(
+            Component.literal(ClientZainCache.isPushToTalkMode() ? "Mic Mode: Hold V (PTT)" : "Mic Mode: Toggle V"),
+            b -> {
+                ClientZainCache.togglePushToTalkMode();
+                switchTab(Tab.KEY);
+            }).bounds(left + 12, top + 162, 138, 18).build());
+
+        addRenderableWidget(Button.builder(
+            Component.literal("Echo Guard: ON"),
+            b -> {}).bounds(left + 154, top + 162, 134, 18).build()).active = false;
+    }
+
+    private void saveKeyFromInput() {
+        if (apiKeyInput == null) return;
+        String entered = apiKeyInput.getValue().trim();
+        if (entered.isEmpty()) {
+            keyFeedback = "Please paste a valid Gemini API key first.";
+            return;
+        }
+        boolean ok = com.zainai.ai.GeminiApiKeyProvider.saveLocalKey(entered);
+        apiKeyInput.setValue("");
+        keyFeedback = ok
+            ? "Saved locally to config/zainai-secrets.properties!"
+            : "Could not save key file. Check folder permissions.";
+    }
+
+    private void openFilePicker(boolean multiple) {
+        String typed = buildPromptInput != null ? buildPromptInput.getValue().trim() : "";
+        if (!typed.isEmpty() && (typed.contains("/") || typed.contains("\\"))) {
+            java.nio.file.Path candidate = java.nio.file.Path.of(typed);
+            if (java.nio.file.Files.isDirectory(candidate)) {
+                try (java.util.stream.Stream<java.nio.file.Path> stream = java.nio.file.Files.list(candidate)) {
+                    List<java.nio.file.Path> imgs = stream
+                        .filter(p -> {
+                            String n = p.getFileName().toString().toLowerCase();
+                            return n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg");
+                        })
+                        .sorted()
+                        .limit(8)
+                        .toList();
+                    if (!imgs.isEmpty()) {
+                        ClientZainCache.selectedMediaFiles.clear();
+                        ClientZainCache.selectedMediaFiles.addAll(imgs);
+                        ClientZainCache.analyzeStatus = "Loaded " + imgs.size() + " frame(s) from folder.";
+                        return;
+                    }
+                } catch (Exception ignored) {}
+            } else if (java.nio.file.Files.isRegularFile(candidate)) {
+                ClientZainCache.selectedMediaFiles.clear();
+                ClientZainCache.selectedMediaFiles.add(candidate);
+                ClientZainCache.analyzeStatus = "Loaded " + candidate.getFileName() + ". Click Analyze Plan.";
+                return;
+            }
+        }
+        SwingUtilities.invokeLater(() -> {
+            try {
+                JFileChooser chooser = new JFileChooser();
+                chooser.setMultiSelectionEnabled(multiple);
+                chooser.setDialogTitle(multiple ? "Select Video Tutorial Frames or MP4" : "Select Reference Image or Video");
+                chooser.setFileFilter(new FileNameExtensionFilter(
+                    "Images & Videos (PNG, JPG, MP4, MOV, MKV, WEBM)",
+                    "png", "jpg", "jpeg", "mp4", "mov", "mkv", "webm"
+                ));
+                int res = chooser.showOpenDialog(null);
+                if (res == JFileChooser.APPROVE_OPTION) {
+                    ClientZainCache.selectedMediaFiles.clear();
+                    if (multiple) {
+                        for (File f : chooser.getSelectedFiles()) {
+                            ClientZainCache.selectedMediaFiles.add(f.toPath());
+                        }
+                    } else if (chooser.getSelectedFile() != null) {
+                        ClientZainCache.selectedMediaFiles.add(chooser.getSelectedFile().toPath());
+                    }
+                    ClientZainCache.analyzeStatus = "Loaded " + ClientZainCache.selectedMediaFiles.size() + " file(s). Click Analyze Plan.";
+                }
+            } catch (Throwable e) {
+                ClientZainCache.analyzeStatus = "Paste a .png/.jpg path or frame folder above, then click Pick.";
+            }
+        });
+    }
+
+    private void sendCmd(C2SZainCommandPacket.Action action, String param) {
+        ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(action, param));
+    }
+
+    @Override
+    public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        this.renderBackground(g);
+
+        // Panel background & crisp border
+        g.fill(left, top, left + PANEL_W, top + PANEL_H, 0xEE111827);
+        g.renderOutline(left, top, PANEL_W, PANEL_H, 0xFF334155);
+        g.fill(left, top, left + PANEL_W, top + 20, 0xFF1E293B);
+
+        // Title & live API status badge
+        g.drawString(this.font, Component.translatable("gui.zainai.title"), left + 10, top + 6, 0xFFE2E8F0, false);
+        GeminiConnectionStatus st = ClientZainCache.getConnectionStatus();
+        int statusColor = switch (st) {
+            case LIVE_VOICE_ACTIVE -> 0xFF34D399;
+            case TEXT_READY -> 0xFF60A5FA;
+            case CONNECTING -> 0xFFFBBF24;
+            case NO_API_KEY -> 0xFFF59E0B;
+            default -> 0xFFF87171;
+        };
+        Component stLabel = Component.translatable(st.getTranslationKey());
+        g.drawString(this.font, stLabel, left + PANEL_W - this.font.width(stLabel) - 10, top + 6, statusColor, false);
+
+        switch (activeTab) {
+            case TALK -> renderTalkContent(g);
+            case ACTIONS -> renderActionsContent(g);
+            case BUILD -> renderBuildContent(g);
+            case MEMORY -> renderMemoryContent(g);
+            case KEY -> renderKeyContent(g);
+        }
+
+        super.render(g, mouseX, mouseY, partialTick);
+    }
+
+    private void renderTalkContent(GuiGraphics g) {
+        g.drawString(this.font,
+            "Mood: " + ClientZainCache.mood.getLabel() + "  |  Mode: " + ClientZainCache.state.getLabel(),
+            left + 12, top + 45, 0xFF93C5FD, false);
+        g.fill(left + 10, top + 56, left + PANEL_W - 10, top + PANEL_H - 64, 0xAA0B1120);
+
+        List<ClientZainCache.ChatLine> log = ClientZainCache.getChatSnapshot();
+        List<net.minecraft.util.FormattedCharSequence> wrapped = new java.util.ArrayList<>();
+        List<Integer> colors = new java.util.ArrayList<>();
+        int maxTextWidth = PANEL_W - 32;
+        for (ClientZainCache.ChatLine line : log) {
+            int color = "Zain".equals(line.speaker()) ? 0xFF6EE7B7 : 0xFFE2E8F0;
+            Component comp = Component.literal(line.speaker() + ": " + line.text());
+            for (net.minecraft.util.FormattedCharSequence seq : this.font.split(comp, maxTextWidth)) {
+                wrapped.add(seq);
+                colors.add(color);
+            }
+        }
+
+        int visibleLines = 9;
+        int maxScroll = Math.max(0, wrapped.size() - visibleLines);
+        chatScrollOffset = Math.max(0, Math.min(chatScrollOffset, maxScroll));
+        int start = Math.max(0, wrapped.size() - visibleLines - chatScrollOffset);
+        int end = Math.min(wrapped.size(), start + visibleLines);
+
+        int y = top + 60;
+        for (int i = start; i < end; i++) {
+            g.drawString(this.font, wrapped.get(i), left + 15, y, colors.get(i), false);
+            y += 10;
+        }
+        if (wrapped.isEmpty()) {
+            g.drawString(this.font, "Roman Urdu/English me bolo ya Start Mic dabao!", left + 15, y, 0xFF94A3B8, false);
+        }
+
+        // Live microphone input level meter
+        int level = ClientZainCache.getLiveClient().getCapture().getLevelPercent();
+        int barW = PANEL_W - 20;
+        g.fill(left + 10, top + PANEL_H - 60, left + 10 + barW, top + PANEL_H - 56, 0xFF1F2937);
+        int filled = (barW * level) / 100;
+        g.fill(left + 10, top + PANEL_H - 60, left + 10 + filled, top + PANEL_H - 56, 0xFF34D399);
+    }
+
+    private void renderActionsContent(GuiGraphics g) {
+        String info = String.format("Mode: %s  |  Mood: %s",
+            ClientZainCache.state.getLabel(), ClientZainCache.mood.getLabel());
+        g.drawString(this.font, info, left + 12, top + 50, 0xFF93C5FD, false);
+        String vitals = String.format("HP: %.1f/%.1f  |  Food: %d/20",
+            ClientZainCache.health, ClientZainCache.maxHealth, ClientZainCache.foodLevel);
+        g.drawString(this.font, vitals, left + 12, top + 62, 0xFFE2E8F0, false);
+
+        g.drawString(this.font, "Task: " + ClientZainCache.currentTask, left + 12, top + 178, 0xFFCBD5E1, false);
+        String inv = "Pack: " + ClientZainCache.inventorySummary;
+        if (inv.length() > 46) inv = inv.substring(0, 43) + "...";
+        g.drawString(this.font, inv, left + 12, top + 191, 0xFF94A3B8, false);
+    }
+
+    private void renderBuildContent(GuiGraphics g) {
+        int y = top + 125;
+        g.drawString(this.font, "Selected media: " + ClientZainCache.selectedMediaFiles.size() + " file(s)",
+            left + 12, y, 0xFFCBD5E1, false);
+        y += 11;
+        if (!ClientZainCache.analyzeStatus.isEmpty()) {
+            String s = ClientZainCache.analyzeStatus;
+            if (s.length() > 46) s = s.substring(0, 43) + "...";
+            g.drawString(this.font, s, left + 12, y, 0xFFFDE68A, false);
+            y += 11;
+        }
+        BuildPlan plan = ClientZainCache.activeBuildPlan;
+        if (plan != null) {
+            g.drawString(this.font, plan.toSummaryLine(), left + 12, y, 0xFF6EE7B7, false);
+            y += 11;
+            int clears = plan.countDestructiveSteps();
+            if (clears > 0) {
+                g.drawString(this.font, "Warning: clears " + clears + " block(s) — confirm first.",
+                    left + 12, y, 0xFFFCA5A5, false);
+                y += 11;
+            }
+            String mats = "Materials: " + plan.toMaterialSummary();
+            if (mats.length() > 46) mats = mats.substring(0, 43) + "...";
+            g.drawString(this.font, mats, left + 12, y, 0xFF94A3B8, false);
+            y += 11;
+            String missing = ClientZainCache.getPreApprovalShortageSummary(plan);
+            if (!missing.isEmpty()) {
+                String warn = "Shortage: " + missing;
+                if (warn.length() > 46) warn = warn.substring(0, 43) + "...";
+                g.drawString(this.font, warn, left + 12, y, 0xFFFBBF24, false);
+                y += 11;
+            }
+            String exp = plan.getExplanation();
+            if (!exp.isEmpty()) {
+                if (exp.length() > 46) exp = exp.substring(0, 43) + "...";
+                g.drawString(this.font, exp, left + 12, y, 0xFFE2E8F0, false);
+            }
+        } else {
+            g.drawString(this.font, "No active plan. Pick image/frames or a template.", left + 12, y, 0xFF94A3B8, false);
+        }
+    }
+
+    private void renderMemoryContent(GuiGraphics g) {
+        String tier = ZainPersonality.getFriendshipTier(ClientZainCache.friendship);
+        g.drawString(this.font,
+            "Friendship: " + ClientZainCache.friendship + "/1000 (" + tier + ")",
+            left + 12, top + 48, 0xFFFCD34D, false);
+
+        int y = top + 62;
+        for (SkillType st : SkillType.values()) {
+            int lvl = ClientZainCache.skills.getLevel(st);
+            int cur = ClientZainCache.skills.getXpIntoCurrentLevel(st);
+            int req = Math.max(1, ClientZainCache.skills.getXpRequiredForNext(st));
+            g.drawString(this.font,
+                Component.translatable(st.getTranslationKey()).getString() + " Lv" + lvl,
+                left + 12, y, 0xFFE2E8F0, false);
+            int bx = left + 105;
+            int bw = 180;
+            g.fill(bx, y + 1, bx + bw, y + 7, 0xFF1E293B);
+            g.fill(bx, y + 1, bx + (bw * cur) / req, y + 7, 0xFF34D399);
+            y += 11;
+        }
+
+        y += 4;
+        if (!ClientZainCache.landmarks.isEmpty()) {
+            String lm = "Landmark: " + ClientZainCache.landmarks.get(ClientZainCache.landmarks.size() - 1);
+            if (lm.length() > 46) lm = lm.substring(0, 43) + "...";
+            g.drawString(this.font, lm, left + 12, y, 0xFF60A5FA, false);
+            y += 10;
+        }
+        if (!ClientZainCache.personalGoals.isEmpty()) {
+            String goal = "Goal: " + ClientZainCache.personalGoals.get(ClientZainCache.personalGoals.size() - 1);
+            if (goal.length() > 46) goal = goal.substring(0, 43) + "...";
+            g.drawString(this.font, goal, left + 12, y, 0xFFFDE68A, false);
+            y += 10;
+        }
+        g.drawString(this.font, "Recent Memories:", left + 12, y, 0xFF93C5FD, false);
+        y += 10;
+        List<MemoryEntry> mems = ClientZainCache.recentMemories;
+        int start = Math.max(0, mems.size() - 3);
+        for (int i = start; i < mems.size(); i++) {
+            String txt = "- " + mems.get(i).getText();
+            if (txt.length() > 46) txt = txt.substring(0, 43) + "...";
+            g.drawString(this.font, txt, left + 12, y, 0xFFCBD5E1, false);
+            y += 10;
+        }
+    }
+
+    private void renderKeyContent(GuiGraphics g) {
+        g.drawString(this.font, "API Key & Voice Settings", left + 12, top + 46, 0xFFE2E8F0, false);
+        g.drawString(this.font, "Source: " + com.zainai.ai.GeminiApiKeyProvider.getKeySourceLabel(),
+            left + 12, top + 58, 0xFF93C5FD, false);
+        String volLabel = ClientZainCache.getVolumePercent() + "%";
+        int vw = this.font.width(volLabel);
+        g.drawString(this.font, volLabel, left + 81 - (vw / 2), top + 145, 0xFFE2E8F0, false);
+        if (!keyFeedback.isEmpty()) {
+            g.drawString(this.font, keyFeedback, left + 12, top + 185, 0xFF6EE7B7, false);
+        }
+        g.drawString(this.font, "Key saved locally (config/zainai-secrets.properties).",
+            left + 12, top + 197, 0xFF94A3B8, false);
+        g.drawString(this.font, "Use Hold V (PTT) on speakers to avoid echo.",
+            left + 12, top + 208, 0xFF94A3B8, false);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        if (activeTab == Tab.TALK) {
+            chatScrollOffset = Math.max(0, chatScrollOffset + (delta > 0 ? 1 : -1));
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, delta);
+    }
+
+    @Override
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER || keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER) {
+            if (activeTab == Tab.TALK && chatInput != null && chatInput.isFocused()) {
+                String text = chatInput.getValue().trim();
+                if (!text.isEmpty()) {
+                    ClientZainCache.sendPlayerChat(text);
+                    chatInput.setValue("");
+                }
+                return true;
+            }
+            if (activeTab == Tab.BUILD && buildPromptInput != null && buildPromptInput.isFocused()) {
+                ClientZainCache.analyzeSelectedMediaAsync(buildPromptInput.getValue());
+                return true;
+            }
+            if (activeTab == Tab.KEY && apiKeyInput != null && apiKeyInput.isFocused()) {
+                saveKeyFromInput();
+                return true;
+            }
+        }
+        return super.keyPressed(keyCode, scanCode, modifiers);
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false; // Keep world & real-time voice flowing while menu is open
+    }
+}

@@ -1,0 +1,215 @@
+package com.zainai.building;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.FriendlyByteBuf;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Validated block-by-block construction plan with permission gate,
+ * material tally, dimension calculation, and preview metadata.
+ */
+public final class BuildPlan {
+    private final String name;
+    private final String explanation;
+    private final BlockPos origin;
+    private final List<BuildStep> steps;
+    private int currentIndex;
+    private boolean approved;
+    private final boolean previewEnabled;
+    private final int width;
+    private final int height;
+    private final int depth;
+
+    public BuildPlan(
+        String name,
+        String explanation,
+        BlockPos origin,
+        List<BuildStep> steps,
+        boolean approved,
+        boolean previewEnabled
+    ) {
+        this.name = name == null || name.isBlank() ? "Custom Structure" : name.trim();
+        this.explanation = explanation == null ? "" : explanation.trim();
+        this.origin = origin == null ? BlockPos.ZERO : origin.immutable();
+        this.steps = new ArrayList<>(steps == null ? List.of() : steps);
+        this.currentIndex = 0;
+        this.approved = approved;
+        this.previewEnabled = previewEnabled;
+
+        int minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0;
+        boolean first = true;
+        for (BuildStep step : this.steps) {
+            if (first) {
+                minX = maxX = step.getDx();
+                minY = maxY = step.getDy();
+                minZ = maxZ = step.getDz();
+                first = false;
+            } else {
+                minX = Math.min(minX, step.getDx());
+                maxX = Math.max(maxX, step.getDx());
+                minY = Math.min(minY, step.getDy());
+                maxY = Math.max(maxY, step.getDy());
+                minZ = Math.min(minZ, step.getDz());
+                maxZ = Math.max(maxZ, step.getDz());
+            }
+        }
+        this.width = this.steps.isEmpty() ? 0 : (maxX - minX + 1);
+        this.height = this.steps.isEmpty() ? 0 : (maxY - minY + 1);
+        this.depth = this.steps.isEmpty() ? 0 : (maxZ - minZ + 1);
+    }
+
+    public String getName() { return name; }
+    public String getExplanation() { return explanation; }
+    public BlockPos getOrigin() { return origin; }
+    public List<BuildStep> getSteps() { return Collections.unmodifiableList(steps); }
+    public int getCurrentIndex() { return currentIndex; }
+    public void setCurrentIndex(int index) { this.currentIndex = Math.max(0, Math.min(index, steps.size())); }
+    public boolean isApproved() { return approved; }
+    public void setApproved(boolean approved) { this.approved = approved; }
+    public boolean isPreviewEnabled() { return previewEnabled; }
+    public int getWidth() { return width; }
+    public int getHeight() { return height; }
+    public int getDepth() { return depth; }
+    public boolean isComplete() { return currentIndex >= steps.size(); }
+
+    public BuildStep peekNextStep() {
+        return currentIndex < steps.size() ? steps.get(currentIndex) : null;
+    }
+
+    public void advanceStep() {
+        if (currentIndex < steps.size()) {
+            currentIndex++;
+        }
+    }
+
+    public int countDestructiveSteps() {
+        int count = 0;
+        for (BuildStep step : steps) {
+            if (step.isRequiresClearing() || "minecraft:air".equals(step.getBlockId())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public boolean requiresPermission(int largeThreshold) {
+        return steps.size() > largeThreshold || countDestructiveSteps() > 0;
+    }
+
+    public Map<String, Integer> getMaterialCounts() {
+        Map<String, Integer> tally = new LinkedHashMap<>();
+        for (BuildStep step : steps) {
+            if ("minecraft:air".equals(step.getBlockId())) continue;
+            tally.merge(step.getBlockId(), 1, Integer::sum);
+        }
+        return tally;
+    }
+
+    public String toMaterialSummary() {
+        Map<String, Integer> counts = getMaterialCounts();
+        StringBuilder sb = new StringBuilder();
+        int shown = 0;
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            if (shown >= 6) {
+                sb.append("...");
+                break;
+            }
+            if (!sb.isEmpty()) sb.append(", ");
+            String shortName = e.getKey().replace("minecraft:", "");
+            sb.append(e.getValue()).append("x ").append(shortName);
+            shown++;
+        }
+        return sb.toString();
+    }
+
+    public String toSummaryLine() {
+        return name + " (" + width + "x" + height + "x" + depth + ", "
+            + currentIndex + "/" + steps.size() + " blocks, "
+            + (approved ? "Approved" : "Awaiting Approval") + ")";
+    }
+
+    /** Replaces matching block IDs using learned player material preferences. */
+    public BuildPlan applyMaterialPreferences(Map<String, String> replacements) {
+        if (replacements == null || replacements.isEmpty()) return this;
+        List<BuildStep> updated = new ArrayList<>(steps.size());
+        for (BuildStep step : steps) {
+            String replacement = replacements.get(step.getBlockId());
+            updated.add(replacement != null ? step.withBlockId(replacement) : step);
+        }
+        BuildPlan copy = new BuildPlan(name, explanation, origin, updated, approved, previewEnabled);
+        copy.setCurrentIndex(currentIndex);
+        return copy;
+    }
+
+    public CompoundTag toTag() {
+        CompoundTag tag = new CompoundTag();
+        tag.putString("Name", name);
+        tag.putString("Explanation", explanation);
+        tag.putLong("Origin", origin.asLong());
+        tag.putInt("Index", currentIndex);
+        tag.putBoolean("Approved", approved);
+        tag.putBoolean("Preview", previewEnabled);
+        ListTag list = new ListTag();
+        for (BuildStep step : steps) {
+            list.add(step.toTag());
+        }
+        tag.put("Steps", list);
+        return tag;
+    }
+
+    public static BuildPlan fromTag(CompoundTag tag) {
+        if (tag == null || !tag.contains("Steps")) return null;
+        List<BuildStep> steps = new ArrayList<>();
+        ListTag list = tag.getList("Steps", Tag.TAG_COMPOUND);
+        for (int i = 0; i < list.size(); i++) {
+            steps.add(BuildStep.fromTag(list.getCompound(i)));
+        }
+        BuildPlan plan = new BuildPlan(
+            tag.getString("Name"),
+            tag.getString("Explanation"),
+            BlockPos.of(tag.getLong("Origin")),
+            steps,
+            tag.getBoolean("Approved"),
+            tag.getBoolean("Preview")
+        );
+        plan.setCurrentIndex(tag.getInt("Index"));
+        return plan;
+    }
+
+    public void encodePreview(FriendlyByteBuf buf) {
+        buf.writeUtf(name, 64);
+        buf.writeUtf(explanation, 512);
+        buf.writeBlockPos(origin);
+        buf.writeVarInt(currentIndex);
+        buf.writeBoolean(approved);
+        buf.writeVarInt(Math.min(steps.size(), 400));
+        int count = Math.min(steps.size(), 400);
+        for (int i = 0; i < count; i++) {
+            steps.get(i).encode(buf);
+        }
+    }
+
+    public static BuildPlan decodePreview(FriendlyByteBuf buf) {
+        String name = buf.readUtf(64);
+        String explanation = buf.readUtf(512);
+        BlockPos origin = buf.readBlockPos();
+        int idx = buf.readVarInt();
+        boolean approved = buf.readBoolean();
+        int count = buf.readVarInt();
+        List<BuildStep> steps = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            steps.add(BuildStep.decode(buf));
+        }
+        BuildPlan plan = new BuildPlan(name, explanation, origin, steps, approved, true);
+        plan.setCurrentIndex(idx);
+        return plan;
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Zain AI — Forge 1.20.1 Mod",
+  "description": "Standalone Minecraft Forge 1.20.1 (Java 17) AI companion mod source bundle with Gemini Live voice, Urdu/English understanding, building assistant, persistent memory, and skill progression.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
