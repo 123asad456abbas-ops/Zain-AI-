@@ -17,6 +17,8 @@ import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -91,20 +93,30 @@ public final class ZainLifecycleEvents {
         MinecraftServer server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
         if (server == null) return;
 
-        // 1. Process delayed auto-join checks after player login
+        // 1. Process delayed auto-join checks after player login (thread-safe; never mutates immutable Entry via setValue)
         if (!PENDING_JOIN_TICKS.isEmpty()) {
-            PENDING_JOIN_TICKS.entrySet().removeIf(entry -> {
-                int remaining = entry.getValue() - 1;
-                if (remaining > 0) {
-                    entry.setValue(remaining);
-                    return false;
+            List<UUID> readyPlayers = new ArrayList<>();
+            for (UUID playerId : new ArrayList<>(PENDING_JOIN_TICKS.keySet())) {
+                boolean[] expired = { false };
+                PENDING_JOIN_TICKS.computeIfPresent(playerId, (id, currentTicks) -> {
+                    int remaining = currentTicks - 1;
+                    if (remaining > 0) {
+                        return remaining;
+                    }
+                    expired[0] = true;
+                    return null; // atomically removes the completed entry
+                });
+                if (expired[0]) {
+                    readyPlayers.add(playerId);
                 }
-                ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+            }
+            // Execute auto-join outside the ConcurrentHashMap update phase
+            for (UUID playerId : readyPlayers) {
+                ServerPlayer player = server.getPlayerList().getPlayer(playerId);
                 if (player != null) {
                     handleAutoJoinForPlayer(player);
                 }
-                return true;
-            });
+            }
         }
 
         // 2. Check pending survival respawn once per second (20 ticks)
