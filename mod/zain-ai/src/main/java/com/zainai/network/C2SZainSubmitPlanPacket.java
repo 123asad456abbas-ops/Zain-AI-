@@ -38,9 +38,21 @@ public final class C2SZainSubmitPlanPacket {
         ctx.enqueueWork(() -> {
             ServerPlayer player = ctx.getSender();
             if (player == null || msg.jsonBlueprint.isBlank()) return;
-            ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
-            if (zain == null) return;
             ZainSavedData data = ZainSavedData.get(player.serverLevel());
+            ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+            if (zain == null) {
+                if (data.isPendingRespawn()) {
+                    long remTicks = Math.max(0L, data.getRespawnReadyGameTime() - player.serverLevel().getServer().overworld().getGameTime());
+                    long remSec = (remTicks + 19L) / 20L;
+                    player.displayClientMessage(
+                        net.minecraft.network.chat.Component.literal("§e[Zain] §fRespawning in " + remSec + "s..."),
+                        false
+                    );
+                    return;
+                }
+                zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                if (zain == null) return;
+            }
             BlockPos origin = player.blockPosition().relative(player.getDirection(), 4);
 
             BuildPlan parsed = BlueprintParser.parseFromJson(
@@ -54,7 +66,9 @@ public final class C2SZainSubmitPlanPacket {
                 return;
             }
             BuildPlan personalized = parsed.applyMaterialPreferences(data.getBuildMaterialCorrections());
+            personalized.setDimensionId(player.serverLevel().dimension().location().toString());
             data.setActiveBuildPlan(personalized);
+            zain.setResumeBuildWhenGathered(false);
             zain.setZainState(ZainState.BUILD);
             if (!personalized.isApproved()) {
                 zain.setCurrentTask("Awaiting approval: " + personalized.getName());

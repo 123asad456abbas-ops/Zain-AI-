@@ -27,6 +27,7 @@ public final class BuildPlan {
     private final int width;
     private final int height;
     private final int depth;
+    private String dimensionId = "minecraft:overworld";
 
     public BuildPlan(
         String name,
@@ -78,6 +79,12 @@ public final class BuildPlan {
     public int getWidth() { return width; }
     public int getHeight() { return height; }
     public int getDepth() { return depth; }
+    public String getDimensionId() { return dimensionId; }
+    public void setDimensionId(String dimensionId) {
+        if (dimensionId != null && !dimensionId.isBlank()) {
+            this.dimensionId = dimensionId;
+        }
+    }
     public boolean isComplete() { return currentIndex >= steps.size(); }
 
     public BuildStep peekNextStep() {
@@ -107,8 +114,9 @@ public final class BuildPlan {
     public Map<String, Integer> getMaterialCounts() {
         Map<String, Integer> tally = new LinkedHashMap<>();
         for (BuildStep step : steps) {
-            if ("minecraft:air".equals(step.getBlockId())) continue;
-            tally.merge(step.getBlockId(), 1, Integer::sum);
+            String baseId = BlueprintParser.stripProperties(step.getBlockId());
+            if ("minecraft:air".equals(baseId)) continue;
+            tally.merge(baseId, 1, Integer::sum);
         }
         return tally;
     }
@@ -141,11 +149,16 @@ public final class BuildPlan {
         if (replacements == null || replacements.isEmpty()) return this;
         List<BuildStep> updated = new ArrayList<>(steps.size());
         for (BuildStep step : steps) {
-            String replacement = replacements.get(step.getBlockId());
-            updated.add(replacement != null ? step.withBlockId(replacement) : step);
+            String spec = step.getBlockId();
+            int bracket = spec.indexOf('[');
+            String baseId = bracket >= 0 ? spec.substring(0, bracket) : spec;
+            String props = bracket >= 0 ? spec.substring(bracket) : "";
+            String replacement = replacements.get(baseId);
+            updated.add(replacement != null ? step.withBlockId(replacement + props) : step);
         }
         BuildPlan copy = new BuildPlan(name, explanation, origin, updated, approved, previewEnabled);
         copy.setCurrentIndex(currentIndex);
+        copy.setDimensionId(this.dimensionId);
         return copy;
     }
 
@@ -157,6 +170,7 @@ public final class BuildPlan {
         tag.putInt("Index", currentIndex);
         tag.putBoolean("Approved", approved);
         tag.putBoolean("Preview", previewEnabled);
+        tag.putString("Dimension", dimensionId);
         ListTag list = new ListTag();
         for (BuildStep step : steps) {
             list.add(step.toTag());
@@ -181,6 +195,9 @@ public final class BuildPlan {
             tag.getBoolean("Preview")
         );
         plan.setCurrentIndex(tag.getInt("Index"));
+        if (tag.contains("Dimension")) {
+            plan.setDimensionId(tag.getString("Dimension"));
+        }
         return plan;
     }
 
@@ -190,6 +207,7 @@ public final class BuildPlan {
         buf.writeBlockPos(origin);
         buf.writeVarInt(currentIndex);
         buf.writeBoolean(approved);
+        buf.writeUtf(dimensionId, 64);
         buf.writeVarInt(Math.min(steps.size(), 400));
         int count = Math.min(steps.size(), 400);
         for (int i = 0; i < count; i++) {
@@ -203,6 +221,7 @@ public final class BuildPlan {
         BlockPos origin = buf.readBlockPos();
         int idx = buf.readVarInt();
         boolean approved = buf.readBoolean();
+        String dim = buf.readUtf(64);
         int count = buf.readVarInt();
         List<BuildStep> steps = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
@@ -210,6 +229,7 @@ public final class BuildPlan {
         }
         BuildPlan plan = new BuildPlan(name, explanation, origin, steps, approved, true);
         plan.setCurrentIndex(idx);
+        plan.setDimensionId(dim);
         return plan;
     }
 }

@@ -11,7 +11,8 @@ public enum ZainEmote {
     NOD(36),
     SHAKE_HEAD(38),
     SNEAK_GUARD(60),
-    SHY(40);
+    SHY(40),
+    EAT(34);
 
     private final int defaultDurationTicks;
 

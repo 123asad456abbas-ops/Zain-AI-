@@ -28,7 +28,8 @@ public final class ZainHudOverlay implements IGuiOverlay {
         GeminiConnectionStatus status = ClientZainCache.getConnectionStatus();
         BuildPlan plan = ClientZainCache.activeBuildPlan;
         boolean showMic = status == GeminiConnectionStatus.LIVE_VOICE_ACTIVE
-            || status == GeminiConnectionStatus.CONNECTING;
+            || status == GeminiConnectionStatus.CONNECTING
+            || status == GeminiConnectionStatus.ERROR;
         boolean showBuildPrompt = plan != null && !plan.isApproved();
         if (!showMic && !showBuildPrompt) return;
 
@@ -36,9 +37,18 @@ public final class ZainHudOverlay implements IGuiOverlay {
         int y = 8;
         if (showMic) {
             boolean muted = ClientZainCache.getLiveClient().getCapture().isMuted();
-            int color = muted ? 0xFFF59E0B : 0xFF34D399;
-            String label = muted ? "Zain Mic: Muted (V)" : "Zain Mic: Live";
-            g.fill(x, y, x + 124, y + 16, 0xCC111827);
+            int color = switch (status) {
+                case ERROR -> 0xFFEF4444;
+                case CONNECTING -> 0xFF60A5FA;
+                default -> muted ? 0xFFF59E0B : 0xFF34D399;
+            };
+            String label = switch (status) {
+                case ERROR -> "Zain Voice Error (Z)";
+                case CONNECTING -> "Zain Voice Connecting...";
+                default -> muted ? "Zain Mic: Muted (V)" : (ClientZainCache.isPushToTalkMode() ? "Zain PTT: Hold V" : "Zain Mic: Live");
+            };
+            int chipW = Math.max(128, mc.font.width(label) + 16);
+            g.fill(x, y, x + chipW, y + 16, 0xCC111827);
             g.fill(x, y, x + 3, y + 16, color);
             g.drawString(mc.font, label, x + 8, y + 4, 0xFFE5E7EB, false);
             y += 20;

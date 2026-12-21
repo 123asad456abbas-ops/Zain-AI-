@@ -95,14 +95,18 @@ public class ZainDailyRoutineGoal extends Goal {
             }
         }
 
-        // 4. Productive autonomous decision when idle in FOLLOW/close range
-        if (owner != null && zain.getZainState() == ZainState.FOLLOW && zain.distanceTo(owner) < 8.0f) {
-            if (dayTime >= 1000 && dayTime <= 4500 && ZainInventoryManager.countItem(zain.getBackpack(), net.minecraft.world.item.Items.TORCH) < 4) {
-                zain.setRequestedCraftItem("torch");
-                zain.setZainState(ZainState.CRAFT);
-                zain.setCurrentTask("Daily routine: crafting torches");
-            } else if (dayTime >= 12000 && dayTime <= 13500 && !data.getPersonalGoals().isEmpty()) {
-                zain.setCurrentTask("Preparing for night watch");
+        // 4. Dusk warning & ambient situational mood (autonomous task dispatch lives in ZainAutonomousBrainGoal)
+        if (owner != null && zain.getZainState() == ZainState.FOLLOW && zain.distanceTo(owner) < 12.0f) {
+            if (dayTime >= 11500 && dayTime <= 12500) {
+                int torches = ZainResourcePlanner.countTorches(zain.getBackpack());
+                int wood = ZainResourcePlanner.countAllWoodValue(zain.getBackpack());
+                if (torches < 4 || wood < 8) {
+                    maybeInitiateChat(data, owner,
+                        "Andhera hone wala hai dost! Main resources aur torches check kar raha hoon — tum safe rehna!",
+                        "Night is coming soon! I'm checking torches and supplies — stay safe!",
+                        "رات ہونے والی ہے! میں سامان اور مشعلیں دیکھ رہا ہوں!",
+                        ZainMood.CAUTIOUS);
+                }
             }
         }
     }

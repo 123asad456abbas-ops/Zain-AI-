@@ -17,17 +17,24 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CropBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.phys.AABB;
+
 import java.util.EnumSet;
 import java.util.List;
 
 /**
- * Real farming goal: harvests mature crops, collects produce into Zain's backpack,
- * and replants matching seeds automatically.
+ * Real farming goal: harvests mature crops with authentic world drops,
+ * walks to pick them up, and replants matching seeds automatically.
  */
 public class ZainFarmGoal extends Goal {
     private final ZainEntity zain;
     private BlockPos targetCrop;
+    private BlockPos dropPickupPos;
+    private Block pendingReplantBlock;
+    private int pickupWaitTicks = 0;
     private int scanCooldown = 0;
+    private int harvestedThisRun = 0;
 
     public ZainFarmGoal(ZainEntity zain) {
         this.zain = zain;
@@ -42,11 +49,57 @@ public class ZainFarmGoal extends Goal {
     @Override
     public void tick() {
         if (!(zain.level() instanceof ServerLevel sl)) return;
+
+        // Walk over to collect dropped crop/seed entities first, then replant from real backpack
+        if (dropPickupPos != null) {
+            if (pickupWaitTicks-- > 0) {
+                List<ItemEntity> drops = sl.getEntitiesOfClass(
+                    ItemEntity.class,
+                    new AABB(dropPickupPos).inflate(4.0),
+                    ItemEntity::isAlive
+                );
+                if (!drops.isEmpty()) {
+                    zain.getNavigation().moveTo(drops.get(0), 1.18D);
+                    zain.setCurrentTask("Picking up harvested crops");
+                    return;
+                }
+            }
+            if (pendingReplantBlock instanceof CropBlock crop && sl.isEmptyBlock(dropPickupPos)) {
+                Item seed = getSeedForCrop(pendingReplantBlock);
+                if (seed != null && ZainInventoryManager.consumeItem(zain.getBackpack(), seed, 1)) {
+                    sl.setBlockAndUpdate(dropPickupPos, crop.getStateForAge(0));
+                }
+            }
+            dropPickupPos = null;
+            pendingReplantBlock = null;
+            pickupWaitTicks = 0;
+        }
+
         if (targetCrop == null || !isMatureCrop(sl.getBlockState(targetCrop))) {
             if (--scanCooldown > 0) return;
             scanCooldown = ZainConfig.COMMON.aiScanCooldownTicks.get();
             targetCrop = findMatureCrop(sl, zain.blockPosition());
             if (targetCrop == null) {
+                com.zainai.data.ZainSavedData farmData = com.zainai.data.ZainSavedData.get(sl);
+                if (harvestedThisRun > 0) {
+                    farmData.recordRoutineCompleted("FARMING", sl.getGameTime());
+                    farmData.completeSharedProject("Farm harvest");
+                }
+                if (zain.isResumeBuildWhenGathered()) {
+                    com.zainai.building.BuildPlan plan = farmData.getActiveBuildPlan();
+                    int got = harvestedThisRun;
+                    harvestedThisRun = 0;
+                    zain.setResumeBuildWhenGathered(false);
+                    zain.setAutonomousTaskActive(false);
+                    if (got > 0 && plan != null && plan.isApproved() && !plan.isComplete()) {
+                        zain.setZainState(ZainState.BUILD);
+                        zain.setCurrentTask("Resuming " + plan.getName());
+                        zain.syncSnapshotToOwner();
+                        return;
+                    }
+                }
+                harvestedThisRun = 0;
+                zain.setAutonomousTaskActive(false);
                 zain.setCurrentTask("All nearby crops checked");
                 zain.setZainState(ZainState.FOLLOW);
                 return;
@@ -63,16 +116,12 @@ public class ZainFarmGoal extends Goal {
         BlockState state = sl.getBlockState(targetCrop);
         if (state.getBlock() instanceof CropBlock crop && crop.isMaxAge(state)) {
             zain.swing(InteractionHand.MAIN_HAND);
-            List<ItemStack> drops = Block.getDrops(state, sl, targetCrop, null, zain, zain.getMainHandItem());
-            for (ItemStack drop : drops) {
-                if (!zain.tryAddToBackpack(drop)) Block.popResource(sl, targetCrop, drop);
-            }
-            Item seed = getSeedForCrop(state.getBlock());
-            if (seed != null && ZainInventoryManager.consumeItem(zain.getBackpack(), seed, 1)) {
-                sl.setBlockAndUpdate(targetCrop, crop.getStateForAge(0));
-            } else {
-                sl.destroyBlock(targetCrop, false, zain);
-            }
+            // Authentic Minecraft block break: drops fall in world to be picked up!
+            sl.destroyBlock(targetCrop, true, zain);
+            dropPickupPos = targetCrop.immutable();
+            pendingReplantBlock = state.getBlock();
+            pickupWaitTicks = 40;
+            harvestedThisRun++;
             zain.awardSkillXp(SkillType.SURVIVAL, 10, "harvested & replanted crop");
             zain.setMood(ZainMood.CHEERFUL);
         }

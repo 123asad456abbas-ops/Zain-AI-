@@ -20,7 +20,43 @@ public final class VideoFrameExtractor {
 
     private VideoFrameExtractor() {}
 
-    public record ExtractionResult(boolean ok, List<Path> frames, String message) {}
+    public record ExtractionResult(boolean ok, List<Path> frames, String message, Path tempDir) {
+        public void cleanup() {
+            deleteTempDirectory(tempDir);
+        }
+    }
+
+    private static volatile Boolean cachedFfmpegAvailable = null;
+    private static volatile boolean ffmpegCheckStarted = false;
+
+    public static boolean isFfmpegAvailable() {
+        if (cachedFfmpegAvailable != null) return cachedFfmpegAvailable;
+        if (!ffmpegCheckStarted) {
+            ffmpegCheckStarted = true;
+            Thread probe = new Thread(() -> {
+                try {
+                    Process p = new ProcessBuilder("ffmpeg", "-version").start();
+                    cachedFfmpegAvailable = p.waitFor(4, TimeUnit.SECONDS) && p.exitValue() == 0;
+                } catch (Exception ignored) {
+                    cachedFfmpegAvailable = false;
+                }
+            }, "ZainAI-FfmpegProbe");
+            probe.setDaemon(true);
+            probe.start();
+        }
+        return true; // Assume available until background probe reports missing
+    }
+
+    public static void deleteTempDirectory(Path tempDir) {
+        if (tempDir == null || !Files.exists(tempDir)) return;
+        try (Stream<Path> walk = Files.walk(tempDir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {}
+            });
+        } catch (IOException ignored) {}
+    }
 
     public static boolean isVideoFile(Path path) {
         if (path == null) return false;
@@ -33,7 +69,7 @@ public final class VideoFrameExtractor {
 
     public static ExtractionResult extractKeyFrames(Path videoFile, int maxFrames) {
         if (videoFile == null || !Files.isRegularFile(videoFile)) {
-            return new ExtractionResult(false, List.of(), "Video file not found: " + videoFile);
+            return new ExtractionResult(false, List.of(), "Video file not found: " + videoFile, null);
         }
 
         int limit = Math.max(1, Math.min(8, maxFrames));
@@ -41,7 +77,7 @@ public final class VideoFrameExtractor {
         try {
             tempDir = Files.createTempDirectory("zainai-frames-");
         } catch (IOException e) {
-            return new ExtractionResult(false, List.of(), "Could not create temp directory: " + e.getMessage());
+            return new ExtractionResult(false, List.of(), "Could not create temp directory: " + e.getMessage(), null);
         }
 
         String outputPattern = tempDir.resolve("frame_%02d.jpg").toString();
@@ -61,11 +97,13 @@ public final class VideoFrameExtractor {
             boolean finished = proc.waitFor(25, TimeUnit.SECONDS);
             if (!finished) {
                 proc.destroyForcibly();
-                return new ExtractionResult(false, List.of(), "ffmpeg timed out while reading video.");
+                deleteTempDirectory(tempDir);
+                return new ExtractionResult(false, List.of(), "ffmpeg timed out while reading video.", null);
             }
             if (proc.exitValue() != 0) {
+                deleteTempDirectory(tempDir);
                 return new ExtractionResult(false, List.of(),
-                    "ffmpeg exited with code " + proc.exitValue() + ". Try selecting PNG/JPG frames instead.");
+                    "ffmpeg exited with code " + proc.exitValue() + ". Try selecting PNG/JPG frames instead.", null);
             }
 
             List<Path> extracted = new ArrayList<>();
@@ -75,15 +113,19 @@ public final class VideoFrameExtractor {
                     .forEach(extracted::add);
             }
             if (extracted.isEmpty()) {
-                return new ExtractionResult(false, List.of(), "No frames could be extracted from video.");
+                deleteTempDirectory(tempDir);
+                return new ExtractionResult(false, List.of(), "No frames could be extracted from video.", null);
             }
-            return new ExtractionResult(true, extracted, "Extracted " + extracted.size() + " key frames.");
+            return new ExtractionResult(true, extracted, "Extracted " + extracted.size() + " key frames.", tempDir);
         } catch (IOException e) {
+            cachedFfmpegAvailable = false;
+            deleteTempDirectory(tempDir);
             return new ExtractionResult(false, List.of(),
-                "ffmpeg not found on PATH. Install ffmpeg for direct MP4 analysis or pick PNG/JPG frames.");
+                "ffmpeg not found on PATH. Install ffmpeg for direct MP4 analysis or pick PNG/JPG frames.", null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new ExtractionResult(false, List.of(), "Video frame extraction interrupted.");
+            deleteTempDirectory(tempDir);
+            return new ExtractionResult(false, List.of(), "Video frame extraction interrupted.", null);
         }
     }
 }

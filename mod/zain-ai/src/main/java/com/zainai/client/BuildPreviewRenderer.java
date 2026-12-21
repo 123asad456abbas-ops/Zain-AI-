@@ -33,7 +33,8 @@ public final class BuildPreviewRenderer {
         if (plan == null || !plan.isPreviewEnabled() || plan.isComplete()) return;
 
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) return;
+        if (mc.player == null || mc.level == null) return;
+        if (!mc.level.dimension().location().toString().equals(plan.getDimensionId())) return;
 
         PoseStack poseStack = event.getPoseStack();
         Vec3 cam = event.getCamera().getPosition();

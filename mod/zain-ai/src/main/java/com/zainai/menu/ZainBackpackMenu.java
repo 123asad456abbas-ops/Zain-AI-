@@ -64,6 +64,9 @@ public class ZainBackpackMenu extends AbstractContainerMenu {
                 @Override
                 public boolean mayPlace(ItemStack stack) {
                     if (eqSlot.getType() == EquipmentSlot.Type.ARMOR) {
+                        if (zain != null) {
+                            return stack.canEquip(eqSlot, zain);
+                        }
                         return stack.getItem() instanceof ArmorItem armor && armor.getEquipmentSlot() == eqSlot;
                     }
                     return true;

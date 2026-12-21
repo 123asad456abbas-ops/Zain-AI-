@@ -16,25 +16,36 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * Captures 16 kHz, 16-bit signed little-endian mono PCM audio from the user's microphone
- * on a dedicated daemon thread so Minecraft's render thread is never blocked.
- * Includes device enumeration/selection, live RMS meter, and natural barge-in callback.
+ * Captures microphone audio on a dedicated daemon thread and normalizes it to
+ * 16 kHz, 16-bit signed little-endian mono PCM for Gemini Live API.
+ * Falls back across common hardware formats (48 kHz / 44.1 kHz, mono / stereo)
+ * so Windows, USB, and Bluetooth mics work reliably instead of failing silently.
  */
 public final class AudioCaptureService {
     public static final AudioFormat INPUT_FORMAT = new AudioFormat(16000.0F, 16, 1, true, false);
-    private static final int CHUNK_BYTES = 2048; // ~64ms frames
+    private static final AudioFormat[] FALLBACK_FORMATS = {
+        INPUT_FORMAT,
+        new AudioFormat(48000.0F, 16, 1, true, false),
+        new AudioFormat(44100.0F, 16, 1, true, false),
+        new AudioFormat(48000.0F, 16, 2, true, false),
+        new AudioFormat(44100.0F, 16, 2, true, false)
+    };
+    private static final int CHUNK_FRAMES = 1024;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean muted = new AtomicBoolean(false);
     private final AtomicBoolean pttHeld = new AtomicBoolean(false);
     private final AtomicInteger levelPercent = new AtomicInteger(0);
     private volatile String selectedMixerName = "System Default";
+    private volatile String lastError = "";
+    private AudioFormat activeFormat = INPUT_FORMAT;
     private Thread captureThread;
     private TargetDataLine micLine;
 
     public boolean isRunning() { return running.get(); }
     public boolean isMuted() { return muted.get(); }
     public int getLevelPercent() { return levelPercent.get(); }
+    public String getLastError() { return lastError; }
     public void setPushToTalkHeld(boolean held) { pttHeld.set(held); }
 
     public boolean isPushToTalkMode() {
@@ -51,6 +62,7 @@ public final class AudioCaptureService {
             ZainConfig.CLIENT.pushToTalkMode.save();
         } catch (IllegalStateException ignored) {}
     }
+
     public String getSelectedMixerName() {
         try {
             String cfg = ZainConfig.CLIENT.selectedMicDevice.get();
@@ -72,12 +84,14 @@ public final class AudioCaptureService {
     public static List<String> listInputDevices() {
         List<String> devices = new ArrayList<>();
         devices.add("System Default");
-        DataLine.Info info = new DataLine.Info(TargetDataLine.class, INPUT_FORMAT);
         for (Mixer.Info mixerInfo : AudioSystem.getMixerInfo()) {
             try {
                 Mixer mixer = AudioSystem.getMixer(mixerInfo);
-                if (mixer.isLineSupported(info)) {
-                    devices.add(mixerInfo.getName());
+                for (AudioFormat fmt : FALLBACK_FORMATS) {
+                    if (mixer.isLineSupported(new DataLine.Info(TargetDataLine.class, fmt))) {
+                        devices.add(mixerInfo.getName());
+                        break;
+                    }
                 }
             } catch (Exception ignored) {}
         }
@@ -95,13 +109,18 @@ public final class AudioCaptureService {
 
     public boolean start(Consumer<byte[]> pcmConsumer, Runnable onSpeechStart, BooleanSupplier isSpeakerPlaying) {
         if (running.get()) return true;
+        lastError = "";
         try {
-            DataLine.Info info = new DataLine.Info(TargetDataLine.class, INPUT_FORMAT);
-            micLine = openSelectedLine(info);
-            if (micLine == null) return false;
-            micLine.open(INPUT_FORMAT, CHUNK_BYTES * 4);
+            micLine = openBestSupportedLine();
+            if (micLine == null) {
+                lastError = "No compatible microphone found (checked 16kHz/44.1kHz/48kHz PCM).";
+                return false;
+            }
+            int frameSize = Math.max(2, activeFormat.getFrameSize());
+            micLine.open(activeFormat, CHUNK_FRAMES * frameSize * 4);
             micLine.start();
-        } catch (LineUnavailableException | SecurityException e) {
+        } catch (LineUnavailableException | SecurityException | IllegalArgumentException e) {
+            lastError = "Mic error: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             micLine = null;
             return false;
         }
@@ -116,38 +135,75 @@ public final class AudioCaptureService {
         return true;
     }
 
-    private TargetDataLine openSelectedLine(DataLine.Info info) throws LineUnavailableException {
-        if (selectedMixerName != null && !"System Default".equals(selectedMixerName)) {
+    private TargetDataLine openBestSupportedLine() throws LineUnavailableException {
+        String desired = getSelectedMixerName();
+        if (desired != null && !"System Default".equals(desired)) {
             for (Mixer.Info mixerInfo : AudioSystem.getMixerInfo()) {
-                if (mixerInfo.getName().equals(selectedMixerName)) {
+                if (mixerInfo.getName().equals(desired)) {
                     Mixer mixer = AudioSystem.getMixer(mixerInfo);
-                    if (mixer.isLineSupported(info)) {
-                        return (TargetDataLine) mixer.getLine(info);
-                    }
+                    TargetDataLine found = tryFormatsOnMixer(mixer);
+                    if (found != null) return found;
                 }
             }
         }
-        if (!AudioSystem.isLineSupported(info)) return null;
-        return (TargetDataLine) AudioSystem.getLine(info);
+        // Try system default first across common sample rates
+        for (AudioFormat fmt : FALLBACK_FORMATS) {
+            DataLine.Info info = new DataLine.Info(TargetDataLine.class, fmt);
+            if (AudioSystem.isLineSupported(info)) {
+                activeFormat = fmt;
+                return (TargetDataLine) AudioSystem.getLine(info);
+            }
+        }
+        // Last resort: scan all installed mixers
+        for (Mixer.Info mixerInfo : AudioSystem.getMixerInfo()) {
+            try {
+                TargetDataLine found = tryFormatsOnMixer(AudioSystem.getMixer(mixerInfo));
+                if (found != null) return found;
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    private TargetDataLine tryFormatsOnMixer(Mixer mixer) throws LineUnavailableException {
+        for (AudioFormat fmt : FALLBACK_FORMATS) {
+            DataLine.Info info = new DataLine.Info(TargetDataLine.class, fmt);
+            if (mixer.isLineSupported(info)) {
+                activeFormat = fmt;
+                return (TargetDataLine) mixer.getLine(info);
+            }
+        }
+        return null;
     }
 
     private void captureLoop(Consumer<byte[]> pcmConsumer, Runnable onSpeechStart, BooleanSupplier isSpeakerPlaying) {
-        byte[] buffer = new byte[CHUNK_BYTES];
+        int frameSize = Math.max(2, activeFormat.getFrameSize());
+        byte[] buffer = new byte[CHUNK_FRAMES * frameSize];
         boolean wasSpeaking = false;
         int loudStreak = 0;
+        int hangoverChunks = 0;
 
         while (running.get() && micLine != null) {
-            int read = micLine.read(buffer, 0, buffer.length);
+            int read;
+            try {
+                read = micLine.read(buffer, 0, buffer.length);
+            } catch (Exception e) {
+                lastError = "Mic read stopped: " + e.getMessage();
+                break;
+            }
             if (read <= 0) continue;
 
             if (muted.get() || (isPushToTalkMode() && !pttHeld.get())) {
                 levelPercent.set(0);
                 wasSpeaking = false;
                 loudStreak = 0;
+                hangoverChunks = 0;
                 continue;
             }
 
-            int rms = computeRms16BitLE(buffer, read);
+            byte[] pcm16k = convertTo16kMonoLE(buffer, read, activeFormat);
+            if (pcm16k.length == 0) continue;
+
+            int rms = computeRms16BitLE(pcm16k, pcm16k.length);
             int pct = Math.min(100, (rms * 100) / 3500);
             levelPercent.set(pct);
 
@@ -164,18 +220,25 @@ public final class AudioCaptureService {
 
             boolean speakingNow = speakerActive ? loudStreak >= 2 : aboveThreshold;
             if (speakingNow && !wasSpeaking && onSpeechStart != null) {
-                onSpeechStart.run(); // Triggers barge-in interruption of Zain's voice playback
+                onSpeechStart.run();
+            }
+            if (speakingNow) {
+                hangoverChunks = 16; // Keep streaming ~1s tail for crisp Gemini VAD turn-end
+            } else if (hangoverChunks > 0) {
+                hangoverChunks--;
             }
             wasSpeaking = speakingNow;
 
-            // Skip sending faint speaker echo back to Gemini Live while Zain is talking
-            if (speakerActive && !speakingNow && !isPushToTalkMode()) {
-                continue;
+            if (!isPushToTalkMode()) {
+                if (speakerActive && !speakingNow) {
+                    continue;
+                }
+                if (!speakerActive && !speakingNow && hangoverChunks == 0) {
+                    continue; // Don't stream pure background silence continuously
+                }
             }
 
-            byte[] chunk = new byte[read];
-            System.arraycopy(buffer, 0, chunk, 0, read);
-            pcmConsumer.accept(chunk);
+            pcmConsumer.accept(pcm16k);
         }
     }
 
@@ -190,6 +253,46 @@ public final class AudioCaptureService {
             micLine = null;
         }
         captureThread = null;
+    }
+
+    /** Downmixes stereo to mono and resamples any 16-bit LE PCM format down to 16 kHz mono LE. */
+    private static byte[] convertTo16kMonoLE(byte[] raw, int length, AudioFormat src) {
+        int channels = Math.max(1, src.getChannels());
+        int frameBytes = channels * 2;
+        int srcFrames = length / frameBytes;
+        if (srcFrames <= 0) return new byte[0];
+
+        if (channels == 1 && Math.abs(src.getSampleRate() - 16000.0F) < 1.0F) {
+            byte[] copy = new byte[srcFrames * 2];
+            System.arraycopy(raw, 0, copy, 0, copy.length);
+            return copy;
+        }
+
+        short[] mono = new short[srcFrames];
+        for (int i = 0; i < srcFrames; i++) {
+            int offset = i * frameBytes;
+            int sum = 0;
+            for (int c = 0; c < channels; c++) {
+                int lo = raw[offset + c * 2] & 0xFF;
+                int hi = raw[offset + c * 2 + 1];
+                sum += (short) ((hi << 8) | lo);
+            }
+            mono[i] = (short) (sum / channels);
+        }
+
+        double ratio = src.getSampleRate() / 16000.0;
+        int outFrames = Math.max(1, (int) Math.floor(srcFrames / ratio));
+        byte[] out = new byte[outFrames * 2];
+        for (int i = 0; i < outFrames; i++) {
+            double srcPos = i * ratio;
+            int idx = Math.min(srcFrames - 1, (int) srcPos);
+            int next = Math.min(srcFrames - 1, idx + 1);
+            double frac = srcPos - idx;
+            short sample = (short) Math.round(mono[idx] * (1.0 - frac) + mono[next] * frac);
+            out[i * 2] = (byte) (sample & 0xFF);
+            out[i * 2 + 1] = (byte) ((sample >> 8) & 0xFF);
+        }
+        return out;
     }
 
     private static int computeRms16BitLE(byte[] pcm, int length) {

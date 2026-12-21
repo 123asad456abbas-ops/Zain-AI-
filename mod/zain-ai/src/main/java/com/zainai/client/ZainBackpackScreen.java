@@ -45,6 +45,14 @@ public class ZainBackpackScreen extends AbstractContainerScreen<ZainBackpackMenu
             g.renderOutline(x + 181, sy - 1, 18, 18, 0xFF64748B);
             g.drawString(this.font, EQUIP_LABELS[i], x + 202, sy + 4, 0xFFCBD5E1, false);
         }
+
+        // Show live backpack fullness (used/27 slots)
+        int used = 0;
+        for (int i = 0; i < 27; i++) {
+            if (this.menu.getSlot(i).hasItem()) used++;
+        }
+        String slotBadge = used + "/27";
+        g.drawString(this.font, slotBadge, x + 168 - this.font.width(slotBadge), y + 6, 0xFF475569, false);
     }
 
     @Override

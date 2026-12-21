@@ -26,22 +26,24 @@ public final class DimensionFollowEvents {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
         ServerLevel dest = player.serverLevel();
         ZainEntity zain = ZainEntity.findExisting(dest);
-        if (zain == null) return;
+        if (zain == null || !zain.isAlive()) return;
+        if (com.zainai.data.ZainSavedData.get(dest).isPendingRespawn()) return;
         if (zain.getZainState() != ZainState.FOLLOW && zain.getZainState() != ZainState.RETURN_TO_PLAYER) {
             return;
         }
         if (zain.level().dimension().equals(dest.dimension())) return;
 
-        BlockPos target = player.blockPosition().offset(2, 0, 1);
+        BlockPos target = ZainEntity.findSafeSpawnNear(dest, player.blockPosition());
         zain.teleportTo(dest, target.getX() + 0.5, target.getY(), target.getZ() + 0.5,
             Set.of(), player.getYRot(), 0.0F);
         zain.setOwner(player);
         zain.setMood(ZainMood.CURIOUS);
         zain.setCurrentTask("Following into " + dest.dimension().location().getPath());
-        zain.sendChatToOwner(
+        zain.sendLocalizedToOwner(
             "Portal ke paar aa gaya! Yahan thoda careful rehna.",
-            ZainMood.CURIOUS,
-            "roman_urdu"
+            "Right behind you through the portal! Watch your step here.",
+            "پورٹل کے پار آ گیا! یہاں احتیاط کرنا۔",
+            ZainMood.CURIOUS
         );
         zain.syncSnapshotToOwner();
     }

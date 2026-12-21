@@ -16,14 +16,20 @@ import net.minecraft.world.level.block.Blocks;
 import java.util.EnumSet;
 
 /**
- * Realistic ground pathfinding follow goal: walks, sprints when behind,
- * opens doors, jumps obstacles, and safely bridges small air gaps with cobblestone when stuck.
+ * Realistic ground pathfinding follow goal:
+ * - Walks, sprints when behind, stops smoothly without crowding or bumping the owner.
+ * - Swims upward in water, climbs ladders & vines, crouches near dangerous edges.
+ * - Opens doors, rides boats with the owner, performs real physics parkour jumps,
+ *   bridges gaps/rivers with real backpack blocks, and builds upward safely when stuck.
+ * - Never teleports to simulate walking.
  */
 public class ZainFollowPlayerGoal extends Goal {
     private final ZainEntity zain;
+    private final ZainBlockNavigator blockNav = new ZainBlockNavigator();
     private Player owner;
     private int recalcTicks = 0;
     private int stuckTicks = 0;
+    private int navCooldown = 0;
     private BlockPos lastPos = BlockPos.ZERO;
 
     public ZainFollowPlayerGoal(ZainEntity zain) {
@@ -36,7 +42,7 @@ public class ZainFollowPlayerGoal extends Goal {
         ZainState state = zain.getZainState();
         if (state != ZainState.FOLLOW && state != ZainState.RETURN_TO_PLAYER) return false;
         this.owner = zain.getOwnerPlayer();
-        if (owner == null || owner.isSpectator()) return false;
+        if (owner == null || owner.isSpectator() || !owner.isAlive()) return false;
         if (zain.getVehicle() instanceof Boat || owner.getVehicle() instanceof Boat) return true;
         int minDist = ZainConfig.COMMON.followDistanceBlocks.get();
         return zain.distanceTo(owner) > minDist;
@@ -53,9 +59,10 @@ public class ZainFollowPlayerGoal extends Goal {
 
     @Override
     public void tick() {
-        if (owner == null) return;
+        if (owner == null || !(zain.level() instanceof ServerLevel sl)) return;
         zain.getLookControl().setLookAt(owner, 18.0F, zain.getMaxHeadXRot());
         double dist = zain.distanceTo(owner);
+        if (navCooldown > 0) navCooldown--;
 
         // Smooth ocean/river crossing: ride inside owner's boat when available
         if (owner.getVehicle() instanceof Boat boat) {
@@ -71,10 +78,40 @@ public class ZainFollowPlayerGoal extends Goal {
             zain.stopRiding();
         }
 
+        // Prevent standing directly inside or repeatedly bumping the owner
+        int desiredDist = Math.max(2, ZainConfig.COMMON.followDistanceBlocks.get());
+        if (dist <= desiredDist - 0.3 && zain.getZainState() == ZainState.FOLLOW) {
+            zain.getNavigation().stop();
+            zain.setSprinting(false);
+            return;
+        }
+
+        // Real swimming boost across rivers & oceans
+        if (zain.isInWater()) {
+            if (zain.horizontalCollision || owner.getY() > zain.getY() - 0.5 || zain.getAirSupply() < 160) {
+                zain.getJumpControl().jump();
+            }
+        }
+
+        // Real ladder & vine climbing when owner is higher
+        if (zain.onClimbable()) {
+            if (owner.getY() > zain.getY() + 0.5) {
+                zain.setDeltaMovement(zain.getDeltaMovement().x * 0.5, 0.22, zain.getDeltaMovement().z * 0.5);
+                zain.setCurrentTask("Climbing toward you");
+            }
+        }
+
+        // Crouch carefully near dangerous drops or lava edges (unless an emote controls sneaking)
+        if (zain.getEmoteTicks() == 0 && zain.onGround() && !zain.isInWater()) {
+            boolean edge = ZainBlockNavigator.isDangerousEdge(sl, zain.blockPosition());
+            zain.setShiftKeyDown(edge && dist <= desiredDist + 4);
+        }
+
         if (--recalcTicks <= 0) {
             recalcTicks = dist > 12 ? 8 : 14;
-            double speed = dist > 14 ? 1.28D : dist > 7 ? 1.15D : 1.0D;
-            zain.setSprinting(dist > 14);
+            boolean shouldSprint = dist > 10.0 && !zain.isShiftKeyDown() && zain.getFoodLevel() > 6;
+            double speed = shouldSprint ? 1.28D : dist > 6 ? 1.15D : 1.0D;
+            zain.setSprinting(shouldSprint);
             zain.getNavigation().moveTo(owner, speed);
         }
 
@@ -83,14 +120,34 @@ public class ZainFollowPlayerGoal extends Goal {
             zain.getJumpControl().jump();
         }
 
-        // Detect prolonged stall and safely place a cobblestone bridge block over an air gap
+        // Terrain-aware parkour, bridging, and vertical step-up when genuinely stuck
         BlockPos current = zain.blockPosition();
-        if (current.equals(lastPos) && dist > 5.0) {
-            if (++stuckTicks >= 35) {
-                stuckTicks = 0;
-                tryBridgeGapTowardOwner();
+        if (current.equals(lastPos) && dist > desiredDist + 1.5 && navCooldown == 0) {
+            if (++stuckTicks >= 18) {
+                BlockPos target = owner.blockPosition();
+                boolean moved = false;
+                if (zain.onGround() && !zain.isInWater()) {
+                    moved = blockNav.tryParkourJump(zain, sl, target);
+                }
+                if (!moved && stuckTicks >= 26) {
+                    moved = blockNav.tryBridgeGap(zain, sl, target);
+                }
+                if (!moved && stuckTicks >= 34 && target.getY() > current.getY() + 1) {
+                    moved = blockNav.tryPillarOrStepUp(zain, sl, target);
+                }
+                if (moved) {
+                    stuckTicks = 0;
+                    navCooldown = 14;
+                } else if (stuckTicks >= 48) {
+                    // Sidestep recovery to escape tight corners without teleporting
+                    Direction dir = ZainBlockNavigator.horizontalDirToward(current, target).getClockWise();
+                    BlockPos side = current.relative(dir, 2);
+                    zain.getNavigation().moveTo(side.getX() + 0.5, side.getY(), side.getZ() + 0.5, 1.1D);
+                    stuckTicks = 0;
+                    navCooldown = 25;
+                }
             }
-        } else {
+        } else if (!current.equals(lastPos)) {
             lastPos = current;
             stuckTicks = 0;
         }
@@ -101,29 +158,12 @@ public class ZainFollowPlayerGoal extends Goal {
         }
     }
 
-    private void tryBridgeGapTowardOwner() {
-        if (!(zain.level() instanceof ServerLevel sl) || owner == null) return;
-        if (ZainInventoryManager.countItem(zain.getBackpack(), Items.COBBLESTONE) <= 0) return;
-
-        double dx = owner.getX() - zain.getX();
-        double dz = owner.getZ() - zain.getZ();
-        Direction dir = Math.abs(dx) >= Math.abs(dz)
-            ? (dx >= 0 ? Direction.EAST : Direction.WEST)
-            : (dz >= 0 ? Direction.SOUTH : Direction.NORTH);
-
-        BlockPos bridgePos = zain.blockPosition().relative(dir).below();
-        if (sl.isEmptyBlock(bridgePos) && sl.isEmptyBlock(bridgePos.above())
-            && !sl.getBlockState(bridgePos.below()).is(Blocks.LAVA)) {
-            ZainInventoryManager.consumeItem(zain.getBackpack(), Items.COBBLESTONE, 1);
-            sl.setBlockAndUpdate(bridgePos, Blocks.COBBLESTONE.defaultBlockState());
-            zain.swing(InteractionHand.MAIN_HAND);
-            zain.setCurrentTask("Bridging gap safely");
-        }
-    }
-
     @Override
     public void stop() {
         zain.setSprinting(false);
+        if (zain.getEmoteTicks() == 0) {
+            zain.setShiftKeyDown(false);
+        }
         stuckTicks = 0;
     }
 }

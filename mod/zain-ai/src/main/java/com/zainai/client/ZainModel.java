@@ -24,7 +24,33 @@ public class ZainModel extends HumanoidModel<ZainEntity> {
         float netHeadYaw,
         float headPitch
     ) {
+        // Real action-linked crouching posture before parent animation computes offsets
+        this.crouching = entity.isShiftKeyDown();
         super.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+
+        // Player-like swimming, climbing, jumping, and sprinting motion
+        if (entity.isInWater() && !entity.onGround()) {
+            float stroke = (float) Math.sin(ageInTicks * 0.28F);
+            this.rightArm.xRot = -1.75F + stroke * 0.75F;
+            this.leftArm.xRot = -1.75F - stroke * 0.75F;
+            this.rightLeg.xRot = stroke * 0.45F;
+            this.leftLeg.xRot = -stroke * 0.45F;
+        } else if (entity.onClimbable()) {
+            float climb = (float) Math.sin(ageInTicks * 0.45F);
+            this.rightArm.xRot = -1.45F + climb * 0.55F;
+            this.leftArm.xRot = -1.45F - climb * 0.55F;
+            this.rightLeg.xRot = -climb * 0.5F;
+            this.leftLeg.xRot = climb * 0.5F;
+        } else if (!entity.onGround() && !entity.isPassenger()) {
+            // Natural mid-air jump / landing pose
+            this.rightLeg.xRot = -0.35F;
+            this.leftLeg.xRot = 0.28F;
+            this.rightArm.zRot += 0.14F;
+            this.leftArm.zRot -= 0.14F;
+        } else if (entity.isSprinting() && limbSwingAmount > 0.2F) {
+            this.body.xRot += 0.08F;
+            this.head.xRot += 0.04F;
+        }
 
         ZainMood mood = entity.getMood();
         ZainEmote emote = entity.getActiveEmote();
@@ -44,6 +70,16 @@ public class ZainModel extends HumanoidModel<ZainEntity> {
         if (entity.isSpeaking()) {
             this.head.xRot += (float) Math.sin(ageInTicks * 0.45F) * 0.06F;
             this.rightArm.xRot -= 0.18F + (float) Math.sin(ageInTicks * 0.35F) * 0.08F;
+        }
+
+        // Subtle breathing & natural shield-blocking pose when using an item
+        if (!entity.isUsingItem() && limbSwingAmount < 0.05F && !entity.isInWater()) {
+            this.rightArm.zRot += (float) Math.cos(ageInTicks * 0.09F) * 0.03F + 0.03F;
+            this.leftArm.zRot -= (float) Math.cos(ageInTicks * 0.09F) * 0.03F + 0.03F;
+        }
+        if (entity.isUsingItem() && entity.getOffhandItem().getItem() instanceof net.minecraft.world.item.ShieldItem) {
+            this.leftArm.xRot = -1.05F;
+            this.leftArm.yRot = 0.42F;
         }
 
         // Player-style body-language emotes
@@ -72,6 +108,11 @@ public class ZainModel extends HumanoidModel<ZainEntity> {
                 this.head.xRot += 0.1F;
                 this.leftArm.xRot = -0.95F;
                 this.leftArm.yRot = 0.35F;
+            }
+            case EAT -> {
+                this.rightArm.xRot = -1.35F + (float) Math.sin(ageInTicks * 0.9F) * 0.16F;
+                this.rightArm.yRot = -0.35F;
+                this.head.xRot += 0.18F;
             }
             default -> {}
         }

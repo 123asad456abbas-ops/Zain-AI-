@@ -1,29 +1,42 @@
 package com.zainai.entity.ai;
 
 import com.zainai.entity.ZainEntity;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.Container;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.BowItem;
+import net.minecraft.world.item.HoeItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.PickaxeItem;
 import net.minecraft.world.item.ShieldItem;
+import net.minecraft.world.item.ShovelItem;
 import net.minecraft.world.item.SwordItem;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
- * Smart inventory manager for Zain:
- * - Equips best sword, axe, pickaxe, bow, shield, and armor automatically.
- * - Preserves rare resources (diamonds, emeralds, netherite, ancient debris, golden apples).
- * - Picks sensible food items for survival eating.
+ * Smart inventory, equipment, and physical chest-container manager for Zain:
+ * - Equips best sword, axe, pickaxe, shovel, hoe, bow, shield, and armor (defense + toughness).
+ * - Physically opens storage containers (chests, double chests, barrels, shulker boxes, hoppers,
+ *   dispensers) with real lid animations/sounds to deposit surplus resources or retrieve tools & items.
+ * - Matches bilingual item queries cleanly across backpack and chests.
+ * - Preserves rare resources and picks sensible food items for survival eating.
  */
 public final class ZainInventoryManager {
     private static final Set<Item> RARE_ITEMS = Set.of(
@@ -43,6 +56,14 @@ public final class ZainInventoryManager {
 
     public static boolean isRareItem(Item item) {
         return RARE_ITEMS.contains(item);
+    }
+
+    public static int countFilledSlots(SimpleContainer inv) {
+        int count = 0;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            if (!inv.getItem(i).isEmpty()) count++;
+        }
+        return count;
     }
 
     public static int countItem(SimpleContainer inv, Item item) {
@@ -66,7 +87,61 @@ public final class ZainInventoryManager {
                 if (st.isEmpty()) inv.setItem(i, ItemStack.EMPTY);
             }
         }
+        inv.setChanged();
         return true;
+    }
+
+    public static boolean matchesItemQuery(ItemStack stack, String rawQuery) {
+        if (stack == null || stack.isEmpty() || rawQuery == null || rawQuery.isBlank()) return false;
+        String query = rawQuery.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+        ResourceLocation key = ForgeRegistries.ITEMS.getKey(stack.getItem());
+        String path = key != null ? key.getPath().toLowerCase(Locale.ROOT) : "";
+        String display = stack.getHoverName().getString().toLowerCase(Locale.ROOT);
+        if (path.contains(query) || display.contains(query.replace('_', ' '))) return true;
+        return switch (query) {
+            case "wood", "lakri", "log", "logs" -> path.endsWith("_log") || path.endsWith("_wood") || path.endsWith("_planks");
+            case "oak_log", "oak_wood" -> path.equals("oak_log") || path.equals("oak_wood");
+            case "spruce_log", "spruce_wood" -> path.equals("spruce_log") || path.equals("spruce_wood");
+            case "birch_log", "birch_wood" -> path.equals("birch_log") || path.equals("birch_wood");
+            case "plank", "planks" -> path.endsWith("_planks");
+            case "stone", "cobble", "cobblestone", "pathar" -> path.contains("cobblestone") || path.equals("stone");
+            case "iron", "loha" -> path.contains("iron_ingot") || path.contains("raw_iron") || path.contains("iron_ore");
+            case "gold", "sona" -> path.contains("gold_ingot") || path.contains("raw_gold");
+            case "diamond", "heera" -> path.contains("diamond");
+            case "copper" -> path.contains("copper_ingot") || path.contains("raw_copper");
+            case "coal", "fuel" -> path.equals("coal") || path.equals("charcoal");
+            case "food", "roti", "khana", "bread" -> stack.getItem().isEdible();
+            case "torch", "torches" -> path.equals("torch");
+            case "arrow", "arrows" -> path.equals("arrow");
+            case "table", "crafting_table" -> path.equals("crafting_table");
+            case "pick", "pickaxe" -> stack.getItem() instanceof PickaxeItem;
+            case "axe" -> stack.getItem() instanceof AxeItem;
+            case "shovel", "spade" -> stack.getItem() instanceof ShovelItem;
+            case "hoe" -> stack.getItem() instanceof HoeItem;
+            case "sword", "weapon" -> stack.getItem() instanceof SwordItem || stack.getItem() instanceof AxeItem;
+            case "shield" -> stack.getItem() instanceof ShieldItem;
+            case "bow" -> stack.getItem() instanceof BowItem;
+            case "armor", "armour" -> stack.getItem() instanceof ArmorItem;
+            case "helmet", "cap" -> stack.getItem() instanceof ArmorItem a && a.getEquipmentSlot() == EquipmentSlot.HEAD;
+            case "chestplate" -> stack.getItem() instanceof ArmorItem a && a.getEquipmentSlot() == EquipmentSlot.CHEST;
+            case "leggings", "legging", "pants" -> stack.getItem() instanceof ArmorItem a && a.getEquipmentSlot() == EquipmentSlot.LEGS;
+            case "boots", "boot" -> stack.getItem() instanceof ArmorItem a && a.getEquipmentSlot() == EquipmentSlot.FEET;
+            case "seed", "seeds" -> path.contains("seed");
+            case "tool", "tools" -> isToolOrWeapon(stack);
+            default -> false;
+        };
+    }
+
+    public static boolean isToolOrWeapon(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return false;
+        Item item = stack.getItem();
+        return item instanceof PickaxeItem
+            || item instanceof AxeItem
+            || item instanceof ShovelItem
+            || item instanceof HoeItem
+            || item instanceof SwordItem
+            || item instanceof BowItem
+            || item instanceof ShieldItem;
     }
 
     public static int findFoodSlot(SimpleContainer inv, boolean emergency) {
@@ -99,6 +174,17 @@ public final class ZainInventoryManager {
         return 0f;
     }
 
+    public static float getToolSpeedScore(ItemStack st, String kind) {
+        if (st == null || st.isEmpty()) return 0f;
+        return switch (kind) {
+            case "pickaxe" -> st.getItem() instanceof PickaxeItem p ? p.getTier().getSpeed() : 0f;
+            case "axe" -> st.getItem() instanceof AxeItem a ? a.getTier().getSpeed() : 0f;
+            case "shovel" -> st.getItem() instanceof ShovelItem s ? s.getTier().getSpeed() : 0f;
+            case "hoe" -> st.getItem() instanceof HoeItem h ? h.getTier().getSpeed() : 0f;
+            default -> 0f;
+        };
+    }
+
     public static int findBestWeaponSlot(SimpleContainer inv) {
         int bestSlot = -1;
         float bestDmg = 0f;
@@ -113,16 +199,57 @@ public final class ZainInventoryManager {
     }
 
     public static int findBestPickaxeSlot(SimpleContainer inv) {
+        return findBestToolSlot(inv, "pickaxe");
+    }
+
+    public static int findBestAxeSlot(SimpleContainer inv) {
+        return findBestToolSlot(inv, "axe");
+    }
+
+    public static int findBestShovelSlot(SimpleContainer inv) {
+        return findBestToolSlot(inv, "shovel");
+    }
+
+    public static int findBestHoeSlot(SimpleContainer inv) {
+        return findBestToolSlot(inv, "hoe");
+    }
+
+    public static int findBestToolSlot(SimpleContainer inv, String kind) {
         int bestSlot = -1;
         float bestSpeed = 0f;
         for (int i = 0; i < inv.getContainerSize(); i++) {
-            ItemStack st = inv.getItem(i);
-            if (st.getItem() instanceof PickaxeItem pick) {
-                float speed = pick.getTier().getSpeed();
-                if (speed > bestSpeed) { bestSpeed = speed; bestSlot = i; }
+            float speed = getToolSpeedScore(inv.getItem(i), kind);
+            if (speed > bestSpeed) {
+                bestSpeed = speed;
+                bestSlot = i;
             }
         }
         return bestSlot;
+    }
+
+    /** Equips the best pickaxe/axe/shovel from backpack into main hand ONLY if stronger than current main hand. */
+    public static boolean equipBestToolForMineTarget(ZainEntity zain, String mineTarget) {
+        String q = mineTarget == null ? "ore" : mineTarget.toLowerCase(Locale.ROOT);
+        String kind = "pickaxe";
+        if (q.contains("wood") || q.contains("log") || q.contains("tree") || q.contains("لکڑی")) {
+            kind = "axe";
+        } else if (q.contains("dirt") || q.contains("grass") || q.contains("sand") || q.contains("gravel") || q.contains("mitti") || q.contains("ret")) {
+            kind = "shovel";
+        }
+        SimpleContainer inv = zain.getBackpack();
+        int bestSlot = findBestToolSlot(inv, kind);
+        if (bestSlot < 0) return false;
+        float bagScore = getToolSpeedScore(inv.getItem(bestSlot), kind);
+        float handScore = getToolSpeedScore(zain.getMainHandItem(), kind);
+        if (bagScore > handScore) {
+            ItemStack desired = inv.getItem(bestSlot);
+            ItemStack old = zain.getMainHandItem().copy();
+            zain.setItemInHand(InteractionHand.MAIN_HAND, desired.copy());
+            inv.setItem(bestSlot, old);
+            inv.setChanged();
+            return true;
+        }
+        return handScore > 0f;
     }
 
     public static int findBowSlot(SimpleContainer inv) {
@@ -139,31 +266,392 @@ public final class ZainInventoryManager {
         return -1;
     }
 
-    public static void equipBestArmor(ZainEntity zain) {
-        SimpleContainer inv = zain.getBackpack();
-        for (int i = 0; i < inv.getContainerSize(); i++) {
-            ItemStack candidate = inv.getItem(i);
-            if (!(candidate.getItem() instanceof ArmorItem armor)) continue;
-            EquipmentSlot slot = armor.getEquipmentSlot();
-            ItemStack current = zain.getItemBySlot(slot);
-            int curDef = current.getItem() instanceof ArmorItem ca ? ca.getDefense() : -1;
-            if (armor.getDefense() > curDef) {
-                ItemStack old = current.copy();
-                zain.setItemSlot(slot, candidate.copy());
-                inv.setItem(i, old);
-            }
+    private static float getArmorScore(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return -1f;
+        if (stack.getItem() instanceof ArmorItem armor) {
+            return armor.getDefense() * 10f + armor.getToughness() * 2f;
         }
+        return -1f;
     }
 
-    public static void equipBestOffhandShield(ZainEntity zain) {
-        if (zain.getOffhandItem().getItem() instanceof ShieldItem) return;
+    public static boolean equipBestArmor(ZainEntity zain) {
+        SimpleContainer inv = zain.getBackpack();
+        boolean changed = false;
+        EquipmentSlot[] armorSlots = { EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET };
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack candidate = inv.getItem(i);
+            if (candidate.isEmpty()) continue;
+            if (candidate.getItem() instanceof ArmorItem armor) {
+                EquipmentSlot slot = armor.getEquipmentSlot();
+                ItemStack current = zain.getItemBySlot(slot);
+                if (getArmorScore(candidate) > getArmorScore(current)) {
+                    ItemStack old = current.copy();
+                    zain.setItemSlot(slot, candidate.copy());
+                    inv.setItem(i, old);
+                    changed = true;
+                }
+            } else {
+                // Support Elytra / Carved Pumpkin / Mob Heads in empty armor slots
+                for (EquipmentSlot slot : armorSlots) {
+                    if (zain.getItemBySlot(slot).isEmpty() && candidate.canEquip(slot, zain)) {
+                        zain.setItemSlot(slot, candidate.copyWithCount(1));
+                        candidate.shrink(1);
+                        if (candidate.isEmpty()) inv.setItem(i, ItemStack.EMPTY);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (changed) inv.setChanged();
+        return changed;
+    }
+
+    public static boolean equipBestOffhandShield(ZainEntity zain) {
+        if (zain.getOffhandItem().getItem() instanceof ShieldItem) return false;
         SimpleContainer inv = zain.getBackpack();
         int shieldSlot = findShieldSlot(inv);
         if (shieldSlot >= 0) {
             ItemStack oldOff = zain.getOffhandItem().copy();
             zain.setItemSlot(EquipmentSlot.OFFHAND, inv.getItem(shieldSlot).copy());
             inv.setItem(shieldSlot, oldOff);
+            inv.setChanged();
+            return true;
         }
+        return false;
+    }
+
+    public static boolean equipBestWeapon(ZainEntity zain) {
+        SimpleContainer inv = zain.getBackpack();
+        int bestSlot = findBestWeaponSlot(inv);
+        if (bestSlot < 0) return false;
+        if (getMeleeWeaponScore(inv.getItem(bestSlot)) > getMeleeWeaponScore(zain.getMainHandItem())) {
+            ItemStack desired = inv.getItem(bestSlot);
+            ItemStack old = zain.getMainHandItem().copy();
+            zain.setItemInHand(InteractionHand.MAIN_HAND, desired.copy());
+            inv.setItem(bestSlot, old);
+            inv.setChanged();
+            return true;
+        }
+        return false;
+    }
+
+    /** Equips best armor, shield, and melee weapon available in Zain's backpack right now. */
+    public static boolean equipAllBestGear(ZainEntity zain) {
+        boolean a = equipBestArmor(zain);
+        boolean s = equipBestOffhandShield(zain);
+        boolean w = equipBestWeapon(zain);
+        return a || s || w;
+    }
+
+    // ---- Physical World Chest & Container Operations ----
+
+    public static BlockPos findNearestStorageContainer(
+        ServerLevel level,
+        BlockPos center,
+        int radius,
+        Predicate<Container> filter
+    ) {
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dy = -4; dy <= 4; dy++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    BlockPos pos = center.offset(dx, dy, dz);
+                    if (!level.hasChunkAt(pos)) continue;
+                    BlockEntity be = level.getBlockEntity(pos);
+                    if (!ZainBlockInteractHelper.isStorageContainer(be)) continue;
+                    double d = center.distSqr(pos);
+                    if (d >= bestDistSq) continue;
+                    if (filter != null) {
+                        Container c = ZainBlockInteractHelper.resolveContainer(level, pos);
+                        if (c == null || !filter.test(c)) continue;
+                    }
+                    bestDistSq = d;
+                    best = pos.immutable();
+                }
+            }
+        }
+        return best;
+    }
+
+    public static boolean containerHasFreeSpace(Container container) {
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack cs = container.getItem(i);
+            if (cs.isEmpty() || cs.getCount() < cs.getMaxStackSize()) return true;
+        }
+        return false;
+    }
+
+    public static boolean containerHasItem(Container container, Item item) {
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            if (container.getItem(i).is(item)) return true;
+        }
+        return false;
+    }
+
+    public static boolean containerHasMatching(Container container, String query) {
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            if (matchesItemQuery(container.getItem(i), query)) return true;
+        }
+        return false;
+    }
+
+    public static boolean containerHasToolOrArmor(Container container) {
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack st = container.getItem(i);
+            if (isToolOrWeapon(st) || st.getItem() instanceof ArmorItem) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Physically opens a storage container (lid animation + sound), deposits surplus non-essential
+     * backpack items into it, closes the container, and returns the number of moved stacks.
+     */
+    public static int openAndDepositSurplus(
+        ZainEntity zain,
+        ServerLevel sl,
+        BlockPos pos,
+        int minStackToDeposit
+    ) {
+        Container container = ZainBlockInteractHelper.resolveContainer(sl, pos);
+        if (container == null) return 0;
+        ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, true);
+        SimpleContainer inv = zain.getBackpack();
+        int movedStacks = 0;
+        boolean anyChanged = false;
+
+        com.zainai.data.ZainSavedData economyData = com.zainai.data.ZainSavedData.get(sl);
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty()) continue;
+            // Always keep food, torches, arrows, rare items, weapons, tools, armor, and BuildPlan/survival reserves
+            if (st.isEdible() || st.is(Items.TORCH) || st.is(Items.ARROW) || isRareItem(st.getItem())) continue;
+            if (st.isDamageableItem() || isToolOrWeapon(st) || st.getItem() instanceof ArmorItem) continue;
+            if (ZainEconomyManager.isReservedForBuildPlan(economyData, st)) continue;
+            if (ZainEconomyManager.isProtectedReserve(zain, economyData, st)) continue;
+            if (st.getCount() < minStackToDeposit) continue;
+
+            String cat = ZainEconomyManager.categorizeItem(st);
+            int maxDeposit = st.getCount();
+            if ("wood".equals(cat) || "stone".equals(cat) || "fuel".equals(cat)) {
+                int minKeep = ZainEconomyManager.getMinReserveForCategory(cat);
+                int curTotal = "wood".equals(cat) ? ZainResourcePlanner.countAllWoodValue(inv)
+                    : "stone".equals(cat) ? ZainResourcePlanner.countCobbleAndStone(inv)
+                    : ZainResourcePlanner.countFuel(inv);
+                int excess = curTotal - minKeep;
+                if (excess <= 0) continue;
+                // Convert plank-equivalent wood excess conservatively if depositing logs
+                int maxUnits = ("wood".equals(cat) && st.is(net.minecraft.tags.ItemTags.LOGS)) ? (excess / 4) : excess;
+                if (maxUnits <= 0) continue;
+                maxDeposit = Math.min(st.getCount(), maxUnits);
+            }
+
+            int remainingToMove = maxDeposit;
+            for (int c = 0; c < container.getContainerSize() && remainingToMove > 0; c++) {
+                ItemStack cs = container.getItem(c);
+                if (cs.isEmpty()) {
+                    ItemStack move = st.split(remainingToMove);
+                    container.setItem(c, move);
+                    remainingToMove = 0;
+                    movedStacks++;
+                    anyChanged = true;
+                    if (st.isEmpty()) inv.setItem(i, ItemStack.EMPTY);
+                    break;
+                } else if (ItemStack.isSameItemSameTags(cs, st) && cs.getCount() < cs.getMaxStackSize()) {
+                    int add = Math.min(remainingToMove, cs.getMaxStackSize() - cs.getCount());
+                    if (add > 0) {
+                        cs.grow(add);
+                        st.shrink(add);
+                        remainingToMove -= add;
+                        anyChanged = true;
+                    }
+                    if (st.isEmpty()) {
+                        inv.setItem(i, ItemStack.EMPTY);
+                        movedStacks++;
+                        break;
+                    }
+                }
+            }
+            if (remainingToMove < maxDeposit && !st.isEmpty()) {
+                movedStacks++;
+            }
+        }
+        if (anyChanged) {
+            container.setChanged();
+            inv.setChanged();
+        }
+        ZainEconomyManager.indexContainer(sl, pos, container);
+        ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, false);
+        return anyChanged ? Math.max(1, movedStacks) : 0;
+    }
+
+    /**
+     * Physically opens a storage container and retrieves missing or upgraded tools, weapons, shields,
+     * and armor into Zain's backpack, then auto-equips the best gear.
+     */
+    public static int openAndRetrieveTools(ZainEntity zain, ServerLevel sl, BlockPos pos) {
+        Container container = ZainBlockInteractHelper.resolveContainer(sl, pos);
+        if (container == null) return 0;
+        ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, true);
+        SimpleContainer inv = zain.getBackpack();
+        int pulled = 0;
+
+        String[] toolKinds = { "pickaxe", "axe", "shovel", "hoe" };
+        for (String kind : toolKinds) {
+            float haveBest = Math.max(
+                getToolSpeedScore(zain.getMainHandItem(), kind),
+                findBestToolSlot(inv, kind) >= 0 ? getToolSpeedScore(inv.getItem(findBestToolSlot(inv, kind)), kind) : 0f
+            );
+            int bestChestSlot = -1;
+            float bestChestScore = haveBest;
+            for (int c = 0; c < container.getContainerSize(); c++) {
+                float score = getToolSpeedScore(container.getItem(c), kind);
+                if (score > bestChestScore) {
+                    bestChestScore = score;
+                    bestChestSlot = c;
+                }
+            }
+            if (bestChestSlot >= 0) {
+                ItemStack pulledStack = container.getItem(bestChestSlot).copy();
+                if (zain.tryAddToBackpack(pulledStack)) {
+                    container.setItem(bestChestSlot, ItemStack.EMPTY);
+                    pulled++;
+                }
+            }
+        }
+
+        // Best melee weapon
+        float bestWeaponHave = Math.max(
+            getMeleeWeaponScore(zain.getMainHandItem()),
+            findBestWeaponSlot(inv) >= 0 ? getMeleeWeaponScore(inv.getItem(findBestWeaponSlot(inv))) : 0f
+        );
+        int bestWeaponSlot = -1;
+        for (int c = 0; c < container.getContainerSize(); c++) {
+            float dmg = getMeleeWeaponScore(container.getItem(c));
+            if (dmg > bestWeaponHave) {
+                bestWeaponHave = dmg;
+                bestWeaponSlot = c;
+            }
+        }
+        if (bestWeaponSlot >= 0 && zain.tryAddToBackpack(container.getItem(bestWeaponSlot).copy())) {
+            container.setItem(bestWeaponSlot, ItemStack.EMPTY);
+            pulled++;
+        }
+
+        // Shield if missing
+        if (!(zain.getOffhandItem().getItem() instanceof ShieldItem) && findShieldSlot(inv) < 0) {
+            for (int c = 0; c < container.getContainerSize(); c++) {
+                ItemStack cs = container.getItem(c);
+                if (cs.getItem() instanceof ShieldItem && zain.tryAddToBackpack(cs.copy())) {
+                    container.setItem(c, ItemStack.EMPTY);
+                    pulled++;
+                    break;
+                }
+            }
+        }
+
+        // Better armor pieces
+        for (EquipmentSlot slot : new EquipmentSlot[]{ EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET }) {
+            float curScore = getArmorScore(zain.getItemBySlot(slot));
+            int bestArmorSlot = -1;
+            for (int c = 0; c < container.getContainerSize(); c++) {
+                ItemStack cs = container.getItem(c);
+                if (cs.getItem() instanceof ArmorItem a && a.getEquipmentSlot() == slot) {
+                    float sc = getArmorScore(cs);
+                    if (sc > curScore) {
+                        curScore = sc;
+                        bestArmorSlot = c;
+                    }
+                }
+            }
+            if (bestArmorSlot >= 0 && zain.tryAddToBackpack(container.getItem(bestArmorSlot).copy())) {
+                container.setItem(bestArmorSlot, ItemStack.EMPTY);
+                pulled++;
+            }
+        }
+
+        if (pulled > 0) {
+            container.setChanged();
+            inv.setChanged();
+            equipAllBestGear(zain);
+        }
+        ZainEconomyManager.indexContainer(sl, pos, container);
+        ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, false);
+        return pulled;
+    }
+
+    /**
+     * Physically opens a storage container and transfers up to {@code maxCount} exact {@code item}
+     * into Zain's backpack (useful for crafting, smelting, and building).
+     */
+    public static int openAndRetrieveItem(ZainEntity zain, ServerLevel sl, BlockPos pos, Item item, int maxCount) {
+        Container container = ZainBlockInteractHelper.resolveContainer(sl, pos);
+        if (container == null) return 0;
+        ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, true);
+        SimpleContainer inv = zain.getBackpack();
+        int moved = 0;
+
+        for (int c = 0; c < container.getContainerSize() && moved < maxCount; c++) {
+            ItemStack cs = container.getItem(c);
+            if (!cs.is(item)) continue;
+            int want = Math.min(maxCount - moved, cs.getCount());
+            ItemStack part = cs.copy();
+            part.setCount(want);
+            ItemStack leftover = inv.addItem(part);
+            int actuallyAdded = want - leftover.getCount();
+            if (actuallyAdded > 0) {
+                cs.shrink(actuallyAdded);
+                if (cs.isEmpty()) container.setItem(c, ItemStack.EMPTY);
+                moved += actuallyAdded;
+            }
+            if (!leftover.isEmpty()) break; // backpack full
+        }
+
+        if (moved > 0) {
+            container.setChanged();
+            inv.setChanged();
+        }
+        ZainEconomyManager.indexContainer(sl, pos, container);
+        ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, false);
+        return moved;
+    }
+
+    /**
+     * Physically opens a storage container and retrieves up to {@code maxCount} items matching
+     * a natural bilingual query (e.g., "wood", "iron", "pickaxe", "bread").
+     */
+    public static int openAndRetrieveMatching(ZainEntity zain, ServerLevel sl, BlockPos pos, String query, int maxCount) {
+        Container container = ZainBlockInteractHelper.resolveContainer(sl, pos);
+        if (container == null) return 0;
+        ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, true);
+        SimpleContainer inv = zain.getBackpack();
+        int moved = 0;
+
+        for (int c = 0; c < container.getContainerSize() && moved < maxCount; c++) {
+            ItemStack cs = container.getItem(c);
+            if (!matchesItemQuery(cs, query)) continue;
+            int want = Math.min(maxCount - moved, cs.getCount());
+            ItemStack part = cs.copy();
+            part.setCount(want);
+            ItemStack leftover = inv.addItem(part);
+            int actuallyAdded = want - leftover.getCount();
+            if (actuallyAdded > 0) {
+                cs.shrink(actuallyAdded);
+                if (cs.isEmpty()) container.setItem(c, ItemStack.EMPTY);
+                moved += actuallyAdded;
+            }
+            if (!leftover.isEmpty()) break; // backpack full
+        }
+
+        if (moved > 0) {
+            container.setChanged();
+            inv.setChanged();
+        }
+        ZainEconomyManager.indexContainer(sl, pos, container);
+        ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, false);
+        return moved;
     }
 
     public static String summarizeInventory(SimpleContainer inv) {
@@ -191,7 +679,6 @@ public final class ZainInventoryManager {
     }
 
     public static ItemStack pickGiftItem(SimpleContainer inv, int friendship) {
-        // Choose thoughtful non-essential gift based on friendship level
         Item[] highTier = { Items.IRON_INGOT, Items.COOKED_BEEF, Items.GOLDEN_CARROT, Items.TORCH };
         Item[] lowTier = { Items.POPPY, Items.DANDELION, Items.BREAD, Items.COOKED_BEEF, Items.TORCH };
         Item[] pool = friendship >= 550 ? highTier : lowTier;

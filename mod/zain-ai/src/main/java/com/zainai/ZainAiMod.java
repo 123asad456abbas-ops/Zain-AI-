@@ -35,6 +35,17 @@ public class ZainAiMod {
     }
 
     private void commonSetup(final FMLCommonSetupEvent event) {
-        event.enqueueWork(ModNetwork::register);
+        event.enqueueWork(() -> {
+            ModNetwork.register();
+            net.minecraftforge.common.world.ForgeChunkManager.setForcedChunkLoadingCallback(
+                MOD_ID,
+                (level, ticketHelper) -> {
+                    if (!ZainConfig.COMMON.keepZainChunkLoaded.get()) {
+                        new java.util.ArrayList<>(ticketHelper.getEntityTickets().keySet())
+                            .forEach(ticketHelper::removeAllTickets);
+                    }
+                }
+            );
+        });
     }
 }

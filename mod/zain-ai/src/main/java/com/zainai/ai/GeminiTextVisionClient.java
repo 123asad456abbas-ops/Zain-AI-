@@ -132,6 +132,23 @@ public final class GeminiTextVisionClient {
                 }
                 if (!sb.isEmpty()) return new AiReply(true, sb.toString(), "");
             }
+            if (root.has("outputs") && root.get("outputs").isJsonArray()) {
+                StringBuilder sb = new StringBuilder();
+                for (var el : root.getAsJsonArray("outputs")) {
+                    JsonObject out = el.getAsJsonObject();
+                    if (out.has("text") && !out.get("text").isJsonNull()) {
+                        sb.append(out.get("text").getAsString());
+                    } else if (out.has("content") && out.get("content").isJsonArray()) {
+                        for (var c : out.getAsJsonArray("content")) {
+                            JsonObject co = c.getAsJsonObject();
+                            if (co.has("text") && !co.get("text").isJsonNull()) {
+                                sb.append(co.get("text").getAsString());
+                            }
+                        }
+                    }
+                }
+                if (!sb.isEmpty()) return new AiReply(true, sb.toString(), "");
+            }
             return new AiReply(false, "", "Empty response from Gemini API");
         } catch (Exception e) {
             return new AiReply(false, "", e.getMessage());

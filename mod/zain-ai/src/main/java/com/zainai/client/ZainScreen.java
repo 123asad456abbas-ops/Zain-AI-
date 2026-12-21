@@ -179,11 +179,16 @@ public class ZainScreen extends Screen {
             b -> ClientZainCache.analyzeSelectedMediaAsync(buildPromptInput.getValue())).bounds(left + 200, top + 76, 88, 20).build());
 
         addRenderableWidget(Button.builder(Component.literal("Quick Shelter"),
-            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "shelter")).bounds(left + 12, top + 102, 88, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("Cottage Plan"),
-            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "cottage")).bounds(left + 106, top + 102, 88, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("Watchtower"),
-            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "watchtower")).bounds(left + 200, top + 102, 88, 18).build());
+            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "shelter")).bounds(left + 12, top + 102, 72, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Cottage"),
+            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "cottage")).bounds(left + 88, top + 102, 66, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Tower"),
+            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "watchtower")).bounds(left + 158, top + 102, 64, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Clear"),
+            b -> {
+                ClientZainCache.selectedMediaFiles.clear();
+                ClientZainCache.analyzeStatus = "Cleared selected media.";
+            }).bounds(left + 226, top + 102, 62, 18).build());
 
         addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.approve_build"),
             b -> ModNetwork.CHANNEL.sendToServer(new C2SZainBuildActionPacket(C2SZainBuildActionPacket.Action.APPROVE)))
@@ -279,13 +284,13 @@ public class ZainScreen extends Screen {
     private void openFilePicker(boolean multiple) {
         String typed = buildPromptInput != null ? buildPromptInput.getValue().trim() : "";
         if (!typed.isEmpty() && (typed.contains("/") || typed.contains("\\"))) {
-            java.nio.file.Path candidate = java.nio.file.Path.of(typed);
+            java.nio.file.Path candidate = java.nio.file.Path.of(typed.replace("\"", ""));
             if (java.nio.file.Files.isDirectory(candidate)) {
                 try (java.util.stream.Stream<java.nio.file.Path> stream = java.nio.file.Files.list(candidate)) {
                     List<java.nio.file.Path> imgs = stream
                         .filter(p -> {
                             String n = p.getFileName().toString().toLowerCase();
-                            return n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg");
+                            return n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".webp");
                         })
                         .sorted()
                         .limit(8)
@@ -293,7 +298,7 @@ public class ZainScreen extends Screen {
                     if (!imgs.isEmpty()) {
                         ClientZainCache.selectedMediaFiles.clear();
                         ClientZainCache.selectedMediaFiles.addAll(imgs);
-                        ClientZainCache.analyzeStatus = "Loaded " + imgs.size() + " frame(s) from folder.";
+                        ClientZainCache.analyzeStatus = "Loaded " + imgs.size() + " image(s) from folder.";
                         return;
                     }
                 } catch (Exception ignored) {}
@@ -304,31 +309,94 @@ public class ZainScreen extends Screen {
                 return;
             }
         }
-        SwingUtilities.invokeLater(() -> {
+
+        // Run native OS file dialog off the render thread using LWJGL TinyFileDialogs
+        // (bundled with Minecraft 1.20.1 — works reliably even when AWT is headless/fullscreen!).
+        new Thread(() -> {
             try {
-                JFileChooser chooser = new JFileChooser();
-                chooser.setMultiSelectionEnabled(multiple);
-                chooser.setDialogTitle(multiple ? "Select Video Tutorial Frames or MP4" : "Select Reference Image or Video");
-                chooser.setFileFilter(new FileNameExtensionFilter(
-                    "Images & Videos (PNG, JPG, MP4, MOV, MKV, WEBM)",
-                    "png", "jpg", "jpeg", "mp4", "mov", "mkv", "webm"
-                ));
-                int res = chooser.showOpenDialog(null);
-                if (res == JFileChooser.APPROVE_OPTION) {
-                    ClientZainCache.selectedMediaFiles.clear();
-                    if (multiple) {
-                        for (File f : chooser.getSelectedFiles()) {
-                            ClientZainCache.selectedMediaFiles.add(f.toPath());
+                try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+                    org.lwjgl.PointerBuffer filters = stack.mallocPointer(9);
+                    filters.put(stack.UTF8("*.png"));
+                    filters.put(stack.UTF8("*.jpg"));
+                    filters.put(stack.UTF8("*.jpeg"));
+                    filters.put(stack.UTF8("*.webp"));
+                    filters.put(stack.UTF8("*.mp4"));
+                    filters.put(stack.UTF8("*.mov"));
+                    filters.put(stack.UTF8("*.mkv"));
+                    filters.put(stack.UTF8("*.webm"));
+                    filters.put(stack.UTF8("*.avi"));
+                    filters.flip();
+
+                    String title = multiple
+                        ? "Select Image Frames or Video Files"
+                        : "Select Image or Video from Your PC";
+                    String picked = org.lwjgl.util.tinyfd.TinyFileDialogs.tinyfd_openFileDialog(
+                        title,
+                        System.getProperty("user.home") + File.separator,
+                        filters,
+                        "Images & Videos (PNG, JPG, WEBP, MP4, MOV, MKV, WEBM, AVI)",
+                        multiple
+                    );
+                    if (picked != null && !picked.isBlank()) {
+                        List<Path> validPaths = new java.util.ArrayList<>();
+                        String[] parts = multiple ? picked.split("\\|") : new String[] { picked };
+                        for (String pStr : parts) {
+                            Path p = Path.of(pStr.trim());
+                            if (java.nio.file.Files.isRegularFile(p)) {
+                                validPaths.add(p);
+                            }
                         }
-                    } else if (chooser.getSelectedFile() != null) {
-                        ClientZainCache.selectedMediaFiles.add(chooser.getSelectedFile().toPath());
+                        if (!validPaths.isEmpty()) {
+                            net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                                ClientZainCache.selectedMediaFiles.clear();
+                                ClientZainCache.selectedMediaFiles.addAll(validPaths);
+                                String firstName = validPaths.get(0).getFileName().toString();
+                                ClientZainCache.analyzeStatus = validPaths.size() == 1
+                                    ? "Loaded " + firstName + ". Click Analyze Plan."
+                                    : "Loaded " + validPaths.size() + " files. Click Analyze Plan.";
+                            });
+                            return;
+                        }
                     }
-                    ClientZainCache.analyzeStatus = "Loaded " + ClientZainCache.selectedMediaFiles.size() + " file(s). Click Analyze Plan.";
+                    net.minecraft.client.Minecraft.getInstance().execute(() ->
+                        ClientZainCache.analyzeStatus = "Selection cancelled.");
+                    return;
                 }
-            } catch (Throwable e) {
-                ClientZainCache.analyzeStatus = "Paste a .png/.jpg path or frame folder above, then click Pick.";
+            } catch (Throwable ignored) {
+                // Fallback to Swing JFileChooser on systems without native tinyfd support
             }
-        });
+
+            SwingUtilities.invokeLater(() -> {
+                try {
+                    JFileChooser chooser = new JFileChooser();
+                    chooser.setMultiSelectionEnabled(multiple);
+                    chooser.setDialogTitle(multiple ? "Select Video Frames or MP4" : "Select Reference Image or Video");
+                    chooser.setFileFilter(new FileNameExtensionFilter(
+                        "Images & Videos (PNG, JPG, WEBP, MP4, MOV, MKV, WEBM, AVI)",
+                        "png", "jpg", "jpeg", "webp", "mp4", "mov", "mkv", "webm", "avi"
+                    ));
+                    int res = chooser.showOpenDialog(null);
+                    if (res == JFileChooser.APPROVE_OPTION) {
+                        List<Path> pickedFiles = new java.util.ArrayList<>();
+                        if (multiple) {
+                            for (File f : chooser.getSelectedFiles()) {
+                                pickedFiles.add(f.toPath());
+                            }
+                        } else if (chooser.getSelectedFile() != null) {
+                            pickedFiles.add(chooser.getSelectedFile().toPath());
+                        }
+                        net.minecraft.client.Minecraft.getInstance().execute(() -> {
+                            ClientZainCache.selectedMediaFiles.clear();
+                            ClientZainCache.selectedMediaFiles.addAll(pickedFiles);
+                            ClientZainCache.analyzeStatus = "Loaded " + pickedFiles.size() + " file(s). Click Analyze Plan.";
+                        });
+                    }
+                } catch (Throwable e) {
+                    net.minecraft.client.Minecraft.getInstance().execute(() ->
+                        ClientZainCache.analyzeStatus = "Paste full file path above, then click Pick Image.");
+                }
+            });
+        }, "ZainAI-FilePicker").start();
     }
 
     private void sendCmd(C2SZainCommandPacket.Action action, String param) {
@@ -426,13 +494,25 @@ public class ZainScreen extends Screen {
 
     private void renderBuildContent(GuiGraphics g) {
         int y = top + 125;
-        g.drawString(this.font, "Selected media: " + ClientZainCache.selectedMediaFiles.size() + " file(s)",
-            left + 12, y, 0xFFCBD5E1, false);
+        String pickedSummary = ClientZainCache.selectedMediaFiles.isEmpty()
+            ? "None"
+            : (ClientZainCache.selectedMediaFiles.size() == 1
+                ? ClientZainCache.selectedMediaFiles.get(0).getFileName().toString()
+                : ClientZainCache.selectedMediaFiles.size() + " files");
+        String mediaLine = "Media: " + pickedSummary;
+        if (mediaLine.length() > 46) mediaLine = mediaLine.substring(0, 43) + "...";
+        g.drawString(this.font, mediaLine, left + 12, y, 0xFFCBD5E1, false);
         y += 11;
         if (!ClientZainCache.analyzeStatus.isEmpty()) {
             String s = ClientZainCache.analyzeStatus;
             if (s.length() > 46) s = s.substring(0, 43) + "...";
             g.drawString(this.font, s, left + 12, y, 0xFFFDE68A, false);
+            y += 11;
+        }
+        boolean hasVideo = ClientZainCache.selectedMediaFiles.stream()
+            .anyMatch(com.zainai.building.VideoFrameExtractor::isVideoFile);
+        if (hasVideo && !com.zainai.building.VideoFrameExtractor.isFfmpegAvailable()) {
+            g.drawString(this.font, "Note: install ffmpeg for MP4 (or use PNG/JPG).", left + 12, y, 0xFFFCA5A5, false);
             y += 11;
         }
         BuildPlan plan = ClientZainCache.activeBuildPlan;
@@ -462,7 +542,7 @@ public class ZainScreen extends Screen {
                 g.drawString(this.font, exp, left + 12, y, 0xFFE2E8F0, false);
             }
         } else {
-            g.drawString(this.font, "No active plan. Pick image/frames or a template.", left + 12, y, 0xFF94A3B8, false);
+            g.drawString(this.font, "Pick or drag-drop PNG/JPG/WEBP/MP4 from your PC.", left + 12, y, 0xFF94A3B8, false);
         }
     }
 
@@ -558,6 +638,33 @@ public class ZainScreen extends Screen {
             }
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
+    }
+
+    @Override
+    public void onFilesDrop(List<Path> paths) {
+        if (paths == null || paths.isEmpty()) return;
+        List<Path> accepted = paths.stream()
+            .filter(p -> {
+                if (!java.nio.file.Files.isRegularFile(p)) return false;
+                String n = p.getFileName().toString().toLowerCase();
+                return n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".webp")
+                    || n.endsWith(".mp4") || n.endsWith(".mov") || n.endsWith(".mkv")
+                    || n.endsWith(".webm") || n.endsWith(".avi");
+            })
+            .limit(8)
+            .toList();
+        if (!accepted.isEmpty()) {
+            ClientZainCache.selectedMediaFiles.clear();
+            ClientZainCache.selectedMediaFiles.addAll(accepted);
+            ClientZainCache.analyzeStatus = accepted.size() == 1
+                ? "Dropped " + accepted.get(0).getFileName() + ". Click Analyze Plan."
+                : "Dropped " + accepted.size() + " files. Click Analyze Plan.";
+            if (this.activeTab != Tab.BUILD) {
+                switchTab(Tab.BUILD);
+            }
+        } else {
+            ClientZainCache.analyzeStatus = "Unsupported file. Use PNG/JPG/WEBP/MP4/MOV/MKV/WEBM.";
+        }
     }
 
     @Override

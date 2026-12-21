@@ -19,7 +19,11 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.ShieldItem;
 import net.minecraft.world.phys.Vec3;
 
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.phys.AABB;
 import java.util.EnumSet;
+import java.util.List;
 
 /**
  * Advanced Combat Goal:
@@ -27,10 +31,13 @@ import java.util.EnumSet;
  * - Uses swords/axes in melee, bows at range, and shields defensively.
  * - Dodges priming creepers and strafes around ranged skeletons.
  * - Retreats and raises shield when health drops below 30%.
+ * - Safely collects dropped post-combat loot once the immediate threat is down.
  */
 public class ZainCombatGoal extends Goal {
     private final ZainEntity zain;
     private LivingEntity target;
+    private BlockPos lootPickupPos;
+    private int lootWaitTicks = 0;
     private int attackCooldown = 0;
     private int bowCooldown = 0;
     private int shieldHoldTicks = 0;
@@ -43,9 +50,15 @@ public class ZainCombatGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (zain.getZainState() == ZainState.STAY && zain.getLastHurtByMob() == null) return false;
+        LivingEntity forced = zain.getForcedCombatTarget();
+        if (forced != null && forced.isAlive()) {
+            this.target = forced;
+            return true;
+        }
+        if (zain.getZainState() == ZainState.STAY && zain.getLastHurtByMob() == null && !zain.isProtectMode()) return false;
         Player owner = zain.getOwnerPlayer();
-        LivingEntity threat = ThreatEvaluator.findHighestPriorityThreat(zain, owner, 16.0);
+        double radius = zain.isProtectMode() ? 22.0 : 16.0;
+        LivingEntity threat = ThreatEvaluator.findHighestPriorityThreat(zain, owner, radius);
         if (threat == null) return false;
         this.target = threat;
         return true;
@@ -53,7 +66,8 @@ public class ZainCombatGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
-        return target != null && target.isAlive() && zain.distanceTo(target) < 24.0f;
+        if (target != null && target.isAlive() && zain.distanceTo(target) < 28.0f) return true;
+        return lootPickupPos != null && lootWaitTicks > 0;
     }
 
     @Override
@@ -68,11 +82,30 @@ public class ZainCombatGoal extends Goal {
     public void stop() {
         zain.stopUsingItem();
         target = null;
+        lootPickupPos = null;
+        lootWaitTicks = 0;
         zain.setTarget(null);
     }
 
     @Override
     public void tick() {
+        if ((target == null || !target.isAlive()) && lootPickupPos != null) {
+            if (lootWaitTicks-- > 0 && zain.getHealth() >= zain.getMaxHealth() * 0.4f) {
+                List<ItemEntity> drops = zain.level().getEntitiesOfClass(
+                    ItemEntity.class,
+                    new AABB(lootPickupPos).inflate(5.0),
+                    ItemEntity::isAlive
+                );
+                if (!drops.isEmpty()) {
+                    zain.getNavigation().moveTo(drops.get(0), 1.18D);
+                    zain.setCurrentTask("Picking up combat drops");
+                    return;
+                }
+            }
+            lootPickupPos = null;
+            lootWaitTicks = 0;
+            return;
+        }
         if (target == null || !target.isAlive()) return;
         if (attackCooldown > 0) attackCooldown--;
         if (bowCooldown > 0) bowCooldown--;
@@ -139,6 +172,8 @@ public class ZainCombatGoal extends Goal {
             zain.doHurtTarget(target);
             attackCooldown = 16;
             if (!target.isAlive()) {
+                lootPickupPos = target.blockPosition().immutable();
+                lootWaitTicks = 45;
                 zain.awardSkillXp(SkillType.COMBAT, 14, "protected the player");
             }
         }

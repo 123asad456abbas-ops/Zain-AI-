@@ -2,12 +2,18 @@ package com.zainai.ai;
 
 import com.zainai.entity.ZainState;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 /**
  * Local bilingual (English + Roman Urdu + Urdu script) survival intent parser.
- * Uses strict command matching so casual conversation does not accidentally trigger actions.
+ * Supports natural commands with optional quantities (e.g., "collect 20 oak logs",
+ * "give me 5 iron", "attack that zombie", "protect me", "come back home").
  */
 public final class NaturalCommandParser {
-    public record ParsedIntent(ZainState mode, String parameter, String reply) {}
+    private static final Pattern NUMBER_PATTERN = Pattern.compile("\\b(\\d{1,3})\\b");
+
+    public record ParsedIntent(ZainState mode, String parameter, int count, String reply) {}
 
     private NaturalCommandParser() {}
 
@@ -17,111 +23,252 @@ public final class NaturalCommandParser {
 
     /**
      * Parses explicit player commands. When {@code requireStrictImperative} is true
-     * (used alongside live Gemini text replies), only strong imperative phrases match.
+     * (used alongside live Gemini replies and normal chat), only clear command phrases match.
      */
     public static ParsedIntent parse(String message, boolean requireStrictImperative) {
         if (message == null || message.isBlank()) return null;
         String m = message.toLowerCase().trim();
+        int qty = extractQuantity(m, 0);
 
-        // Backpack / Gear GUI
-        if (containsAny(m, "open backpack", "open bag", "bag kholo", "show inventory", "saman dikhao", "بیگ کھولو")
+        // Open Inventory / Backpack GUI
+        if (containsAny(m, "open backpack", "open bag", "open inventory", "open inv", "check inventory",
+                "bag kholo", "inv kholo", "inv dikhao", "inventory dikhao", "show inventory", "saman dikhao", "بیگ کھولو")
             || (!requireStrictImperative && containsAny(m, "backpack", "inventory", "بیگ"))) {
-            return new ParsedIntent(null, "OPEN_BACKPACK", "Backpack khol raha hoon!");
+            return new ParsedIntent(null, "OPEN_BACKPACK", 0, "Mera inventory khol raha hoon!");
         }
+
         // Remember fact
         if (m.startsWith("remember ") || m.startsWith("yaad rakhna ") || m.startsWith("yaad rakho ")) {
             String fact = message.replaceFirst("(?i)^(remember|yaad rakhna|yaad rakho)\\s+", "").trim();
-            return new ParsedIntent(null, "REMEMBER:" + fact, "Theek hai, yaad rakh liya: " + fact);
+            return new ParsedIntent(null, "REMEMBER:" + fact, 0, "Theek hai, yaad rakh liya: " + fact);
         }
+
+        // Equip armor, shield, weapons, and best tools (from backpack or nearby chests)
+        if (containsAny(m, "wear armor", "wear armour", "put on armor", "put on armour", "equip armor", "equip armour",
+                "equip gear", "equip tools", "get tools", "armor pehno", "armour pehno", "gear pehno",
+                "tools lao", "tools pehno", "weapon pehno", "shield pehno", "آرمر پہنو")) {
+            return new ParsedIntent(null, "EQUIP_GEAR", 0, "Best armor, shield aur tools check kar ke pehn raha hoon!");
+        }
+
+        // Deposit / store surplus items into nearby chest/barrel
+        if (containsAny(m, "deposit ", "store items", "store extra", "store surplus", "put in chest", "put in barrel",
+                "chest mein rakh", "chest me rakh", "chest mein saman", "chest me saman", "saman rakh do",
+                "extra saman rakh", "save items in chest", "چیسٹ میں رکھو")) {
+            return new ParsedIntent(null, "DEPOSIT_CHEST", 0, "Extra saman paas wale chest mein rakhne ja raha hoon!");
+        }
+
+        // Fetch specific item from nearby chest / base storage
+        boolean mentionsContainer = containsAny(m, "chest", "barrel", "base", "storage", "box", "shulker", "چیسٹ");
+        boolean wantsFetch = containsAny(m, "from ", "se ", "bring ", "fetch ", "get ", "lao", "la do", "lado", "nikaal", "nikal", "give ", "لادو");
+        if (mentionsContainer && wantsFetch && containsItemKeyword(m) && !containsAny(m, "craft", "build")) {
+            String item = extractItemQuery(m);
+            int fetchCount = qty > 0 ? Math.min(64, qty) : 8;
+            if (!item.isEmpty()) {
+                return new ParsedIntent(null, "FETCH_CHEST:" + item, fetchCount,
+                    "Chest se " + fetchCount + "x " + item.replace('_', ' ') + " la raha hoon!");
+            }
+        }
+
+        // Give / drop requested item from Zain's REAL backpack (auto-checks chests & gathers if missing)
+        boolean isGiveCommand = containsAny(m, "give me", "give ", "hand me", "drop me", "pass me", "share ",
+            "mujhe ", "muje ", "de do", "dedo", "idhar do", "مجھے دو");
+        boolean hasUrduGive = (m.matches(".*\\b(do|dedo|de do|chahiye|chaie)\\b.*") || m.contains("مجھے")) && containsItemKeyword(m);
+        if (isGiveCommand && containsItemKeyword(m) || (!requireStrictImperative && hasUrduGive)) {
+            String item = extractItemQuery(m);
+            int giveCount = qty > 0 ? Math.min(64, qty) : 4;
+            // Avoid catching "craft ... do" or "ghar banao"
+            if (!item.isEmpty() && !containsAny(m, "craft", "build", "mine", "collect", "gather")) {
+                return new ParsedIntent(null, "GIVE:" + item, giveCount, "Check kar ke " + item + " de raha hoon!");
+            }
+        }
+
+        // Set home / return home
+        if (containsAny(m, "set home", "save home", "remember home", "yahan ghar set", "home set karo")) {
+            return new ParsedIntent(null, "SET_HOME", 0, "Is jagah ko apna ghar (home) save kar liya!");
+        }
+        if (containsAny(m, "come back home", "go home", "return home", "head home", "ghar wapas", "ghar chalo", "گھر چلو")) {
+            return new ParsedIntent(null, "GO_HOME", 0, "Chalo ghar wapas chalte hain!");
+        }
+
+        // Protect / Guard player
+        if (containsAny(m, "protect me", "guard me", "defend me", "save me", "cover me", "meri hifazat", "bachao", "مجھے بچاؤ")) {
+            return new ParsedIntent(null, "PROTECT", 0, "Main tumhari hifazat kar raha hoon, mere peeche raho!");
+        }
+
+        // Attack specific mob
+        if (containsAny(m, "attack ", "kill ", "fight ", "hit ", "destroy ", "ko maro", "maro usay", "مارو")) {
+            String mob = extractMobTarget(m);
+            if (!mob.isEmpty()) {
+                return new ParsedIntent(null, "ATTACK:" + mob, 0, "Abhi " + mob + " ko sambhalta hoon!");
+            }
+        }
+
         // Explicit emote triggers
         if (containsAny(m, "wave ", "say hi", "hello zain", "salaam", "salam", "assalam")) {
             if (!requireStrictImperative) {
-                return new ParsedIntent(null, "EMOTE:WAVE", "Assalam-o-Alaikum dost!");
+                return new ParsedIntent(null, "EMOTE:WAVE", 0, "Assalam-o-Alaikum dost!");
             }
         }
+
         // Smelt / Furnace
         if (containsAny(m, "smelt ", "use furnace", "pighlao", "garam karo", "cook food", "cook meat", "بھٹی")
             || (!requireStrictImperative && (m.equals("smelt") || m.contains("furnace")))) {
-            return new ParsedIntent(ZainState.CRAFT, "smelt", "Paas wale furnace mein smelt karne ja raha hoon!");
+            return new ParsedIntent(ZainState.CRAFT, "smelt", 0, "Paas wale furnace mein smelt karne ja raha hoon!");
         }
-        // Stay / Stop (strict requires short command or explicit phrase)
+
+        // Stay / Stop
         if (m.equals("stay") || m.equals("stop") || m.equals("ruko") || m.equals("ruk jao")
-            || containsAny(m, "stay here", "wait here", "yahan ruko", "hold position", "رکو", "یہاں رکو")) {
-            return new ParsedIntent(ZainState.STAY, "", "Theek hai, yahin ruka hoon!");
+            || containsAny(m, "stay here", "wait here", "stop here", "yahan ruko", "hold position", "رکو", "یہاں رکو")) {
+            return new ParsedIntent(ZainState.STAY, "", 0, "Theek hai, yahin ruka hoon!");
         }
+
         // Return / Recall
         if (m.equals("return") || m.equals("recall") || m.equals("come") || m.equals("aao")
             || containsAny(m, "come back", "come here", "wapas aao", "idhar aao", "واپس آؤ", "آ جاؤ")) {
-            return new ParsedIntent(ZainState.RETURN_TO_PLAYER, "", "Main wapas aa raha hoon!");
+            return new ParsedIntent(ZainState.RETURN_TO_PLAYER, "", 0, "Main wapas aa raha hoon!");
         }
+
         // Follow
         if (m.equals("follow")
-            || containsAny(m, "follow me", "come with me", "mere saath chalo", "peeche aao", "ساتھ چلو")) {
-            return new ParsedIntent(ZainState.FOLLOW, "", "Right behind you dost!");
+            || containsAny(m, "follow me", "come with me", "walk with me", "mere saath chalo", "mere sath", "peeche aao", "ساتھ چلو")) {
+            return new ParsedIntent(ZainState.FOLLOW, "", 0, "Right behind you dost!");
         }
+
         // Explore
         if (m.equals("explore") || m.equals("scout")
-            || containsAny(m, "go explore", "find village", "find cave", "explore karo", "dhoondo", "تلاش کرو")) {
-            return new ParsedIntent(ZainState.EXPLORE, "", "Aas paas caves aur villages scout karne ja raha hoon!");
+            || containsAny(m, "explore this area", "go explore", "explore around", "find village", "find cave", "explore karo", "dhoondo", "تلاش کرو")) {
+            return new ParsedIntent(ZainState.EXPLORE, "", 0, "Aas paas ka area scout karne ja raha hoon!");
         }
-        // Mine (includes tunnel mode)
-        boolean hasMineVerb = containsAny(m, "mine ", "dig ", "chop ", "gather ", "collect ", "todo", "kaato", "nikalo", "کان کنی");
+
+        // Mine / Collect / Find (supports exact quantities like "collect 20 oak logs" & "find iron")
+        boolean hasMineVerb = containsAny(m, "mine ", "dig ", "chop ", "gather ", "collect ", "find ", "get ",
+            "bring ", "fetch ", "todo", "kaato", "nikalo", "lao", "کان کنی");
         boolean isBareMine = m.equals("mine") || m.equals("tunnel") || m.equals("surang");
         if (hasMineVerb || isBareMine || (!requireStrictImperative && containsAny(m, "tunnel", "surang"))) {
-            String target = "ore";
-            if (containsAny(m, "tunnel", "surang")) target = "tunnel";
-            else if (containsAny(m, "wood", "tree", "log", "lakri", "لکڑی")) target = "wood";
-            else if (containsAny(m, "iron", "loha", "لوہا")) target = "iron";
-            else if (containsAny(m, "coal", "کوئلہ")) target = "coal";
-            else if (containsAny(m, "diamond", "heera", "ہیرا")) target = "diamond";
-            else if (containsAny(m, "stone", "cobble", "pathar", "پتھر")) target = "stone";
-            return new ParsedIntent(ZainState.MINE, target, "Chalo " + target + " mine karte hain!");
+            String target = extractMineTarget(m);
+            if (target != null) {
+                int targetQty = qty > 0 ? Math.min(64, qty) : 0;
+                String reply = targetQty > 0
+                    ? targetQty + "x " + target + " collect karne ja raha hoon!"
+                    : "Chalo " + target + " dhoond kar mine karte hain!";
+                return new ParsedIntent(ZainState.MINE, target, targetQty, reply);
+            }
         }
+
         // Farm
         if (m.equals("farm") || m.equals("harvest")
             || containsAny(m, "go farm", "harvest wheat", "harvest crop", "kheti karo", "کھیتی")) {
-            return new ParsedIntent(ZainState.FARM, "", "Crops check karne ja raha hoon!");
+            return new ParsedIntent(ZainState.FARM, "", 0, "Crops check karne ja raha hoon!");
         }
+
         // Craft
-        boolean hasCraftVerb = containsAny(m, "craft ", "make a ", "make me ", "make torch", "make pick", "make sword",
-            "make shield", "make bread", "make bed", "make boat", "make armor", "make bow", "make arrow", "banao", "کرافٹ");
+        boolean hasCraftVerb = containsAny(m, "craft ", "make a ", "make an ", "make me ", "make torch", "make pick",
+            "make sword", "make shield", "make bread", "make bed", "make boat", "make armor", "make bow", "make arrow",
+            "make crafting table", "make furnace", "make chest", "banao", "کرافٹ");
         if (hasCraftVerb || (!requireStrictImperative && m.equals("craft"))) {
-            // Avoid catching "ghar banao" / "house banao" as crafting
             if (!containsAny(m, "house", "shelter", "cottage", "tower", "ghar", "گھر")) {
-                String item = "torch";
-                if (containsAny(m, "pick")) item = "pickaxe";
-                else if (containsAny(m, "sword")) item = "sword";
-                else if (containsAny(m, "shield")) item = "shield";
-                else if (containsAny(m, "bread")) item = "bread";
-                else if (containsAny(m, "table")) item = "table";
-                else if (containsAny(m, "chest")) item = "chest";
-                else if (containsAny(m, "furnace")) item = "furnace";
-                else if (containsAny(m, "plank")) item = "planks";
-                else if (containsAny(m, "bed")) item = "bed";
-                else if (containsAny(m, "door")) item = "door";
-                else if (containsAny(m, "boat")) item = "boat";
-                else if (containsAny(m, "bucket")) item = "bucket";
-                else if (containsAny(m, "flint", "lighter")) item = "flint";
-                else if (containsAny(m, "arrow")) item = "arrow";
-                else if (containsAny(m, "bow")) item = "bow";
-                else if (containsAny(m, "helmet", "cap")) item = "helmet";
-                else if (containsAny(m, "legging", "pants")) item = "leggings";
-                else if (containsAny(m, "boot")) item = "boots";
-                else if (containsAny(m, "chestplate", "armor", "armour")) item = "chestplate";
-                return new ParsedIntent(ZainState.CRAFT, item, "Backpack check karke " + item + " craft karta hoon!");
+                String item = extractCraftItem(m);
+                return new ParsedIntent(ZainState.CRAFT, item, 0, "Backpack check karke " + item + " craft karta hoon!");
             }
         }
-        // Build — requires explicit build verb + structure word (or "ghar banao")
+
+        // Build
         boolean hasBuildVerb = containsAny(m, "build ", "construct ", "ghar banao", "house banao", "shelter banao",
-            "cottage banao", "tower banao", "تعمیر");
+            "cottage banao", "tower banao", "small house", "تعمیر");
         if (hasBuildVerb || (!requireStrictImperative && m.equals("build"))) {
             String struct = "cottage";
             if (containsAny(m, "shelter", "night")) struct = "shelter";
             else if (containsAny(m, "tower", "watch")) struct = "watchtower";
-            return new ParsedIntent(ZainState.BUILD, struct, struct + " ka plan aur preview tayar kar raha hoon!");
+            return new ParsedIntent(ZainState.BUILD, struct, 0, struct + " ka plan aur preview tayar kar raha hoon!");
         }
 
         return null;
+    }
+
+    private static int extractQuantity(String lower, int defaultVal) {
+        Matcher matcher = NUMBER_PATTERN.matcher(lower);
+        if (matcher.find()) {
+            try {
+                return Integer.parseInt(matcher.group(1));
+            } catch (NumberFormatException ignored) {}
+        }
+        return defaultVal;
+    }
+
+    private static String extractMineTarget(String m) {
+        if (containsAny(m, "tunnel", "surang")) return "tunnel";
+        if (containsAny(m, "dark oak", "jungle log", "acacia log", "mangrove log", "cherry log")) return "wood";
+        if (containsAny(m, "oak log", "oak wood")) return "oak_log";
+        if (containsAny(m, "spruce log", "spruce wood")) return "spruce_log";
+        if (containsAny(m, "birch log", "birch wood")) return "birch_log";
+        if (containsAny(m, "wood", "tree", "log", "lakri", "لکڑی")) return "wood";
+        if (containsAny(m, "iron", "loha", "لوہا")) return "iron";
+        if (containsAny(m, "coal", "کوئلہ")) return "coal";
+        if (containsAny(m, "diamond", "heera", "ہیرا")) return "diamond";
+        if (containsAny(m, "gold", "sona", "سونا")) return "gold";
+        if (containsAny(m, "copper")) return "copper";
+        if (containsAny(m, "stone", "cobble", "pathar", "پتھر")) return "stone";
+        if (containsAny(m, "ore", "mine", "dig", "tunnel")) return "ore";
+        return null;
+    }
+
+    private static String extractCraftItem(String m) {
+        if (containsAny(m, "crafting table", "workbench", "table", "bench")) return "table";
+        if (containsAny(m, "pick")) return "pickaxe";
+        if (containsAny(m, "shovel", "spade")) return "shovel";
+        if (containsAny(m, "hoe")) return "hoe";
+        if (containsAny(m, "axe")) return "axe";
+        if (containsAny(m, "sword")) return "sword";
+        if (containsAny(m, "shield")) return "shield";
+        if (containsAny(m, "bread")) return "bread";
+        if (containsAny(m, "chest")) return "chest";
+        if (containsAny(m, "furnace")) return "furnace";
+        if (containsAny(m, "plank")) return "planks";
+        if (containsAny(m, "bed")) return "bed";
+        if (containsAny(m, "door")) return "door";
+        if (containsAny(m, "boat")) return "boat";
+        if (containsAny(m, "bucket")) return "bucket";
+        if (containsAny(m, "flint", "lighter")) return "flint";
+        if (containsAny(m, "arrow")) return "arrow";
+        if (containsAny(m, "bow")) return "bow";
+        if (containsAny(m, "helmet", "cap")) return "helmet";
+        if (containsAny(m, "legging", "pants")) return "leggings";
+        if (containsAny(m, "boot")) return "boots";
+        if (containsAny(m, "chestplate", "armor", "armour")) return "chestplate";
+        if (containsAny(m, "stick")) return "stick";
+        return "torch";
+    }
+
+    private static boolean containsItemKeyword(String m) {
+        return !extractItemQuery(m).isEmpty();
+    }
+
+    private static String extractItemQuery(String m) {
+        String[] known = {
+            "oak log", "spruce log", "birch log", "wood", "log", "lakri", "planks", "plank",
+            "cobblestone", "cobble", "stone", "pathar", "iron", "loha", "gold", "sona", "diamond", "heera",
+            "emerald", "copper", "coal", "charcoal", "torch", "bread", "food", "roti", "khana",
+            "beef", "porkchop", "chicken", "mutton", "cooked", "raw", "carrot", "potato", "apple",
+            "stick", "arrow", "sword", "pickaxe", "pick", "shovel", "spade", "hoe", "axe",
+            "shield", "bow", "armor", "armour", "helmet", "chestplate", "leggings", "boots",
+            "tools", "tool", "wheat", "seed", "seeds", "wool", "chest", "furnace",
+            "crafting table", "table", "bed", "door", "boat", "bucket", "glass", "string", "feather", "flint"
+        };
+        for (String k : known) {
+            if (m.contains(k)) return k.replace(' ', '_');
+        }
+        return "";
+    }
+
+    private static String extractMobTarget(String m) {
+        String[] mobs = {
+            "zombie", "skeleton", "creeper", "spider", "enderman", "witch", "pillager",
+            "slime", "drowned", "husk", "stray", "blaze", "phantom", "mob", "enemy", "that"
+        };
+        for (String mob : mobs) {
+            if (m.contains(mob)) return mob;
+        }
+        return "mob";
     }
 
     private static boolean containsAny(String haystack, String... needles) {
@@ -131,4 +278,5 @@ public final class NaturalCommandParser {
         return false;
     }
 }
+
 

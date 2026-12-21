@@ -21,7 +21,15 @@ import java.util.Set;
  * Never logs, prints, or transmits the key to other players over Forge networking.
  */
 public final class GeminiApiKeyProvider {
-    private static final Path LOCAL_SECRETS = Path.of("config", "zainai-secrets.properties");
+    private static final Path LOCAL_SECRETS = resolveSecretsPath();
+
+    private static Path resolveSecretsPath() {
+        try {
+            return net.minecraftforge.fml.loading.FMLPaths.CONFIGDIR.get().resolve("zainai-secrets.properties");
+        } catch (Throwable ignored) {
+            return Path.of("config", "zainai-secrets.properties");
+        }
+    }
 
     private GeminiApiKeyProvider() {}
 

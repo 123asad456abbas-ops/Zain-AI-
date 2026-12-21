@@ -76,27 +76,68 @@ public final class BlueprintParser {
         return new BuildPlan(name, explanation, origin, steps, !needsApproval, true);
     }
 
+    public static String stripProperties(String blockSpec) {
+        if (blockSpec == null) return "minecraft:oak_planks";
+        String trimmed = blockSpec.trim().toLowerCase();
+        int bracket = trimmed.indexOf('[');
+        String base = bracket >= 0 ? trimmed.substring(0, bracket) : trimmed;
+        return base.contains(":") ? base : "minecraft:" + base;
+    }
+
     public static Block resolveBlock(String blockId) {
         if (blockId == null) return Blocks.OAK_PLANKS;
-        ResourceLocation rl = ResourceLocation.tryParse(blockId.contains(":") ? blockId : "minecraft:" + blockId);
+        String base = stripProperties(blockId);
+        ResourceLocation rl = ResourceLocation.tryParse(base);
         if (rl == null) return Blocks.OAK_PLANKS;
         Block b = ForgeRegistries.BLOCKS.getValue(rl);
         return (b == null || b == Blocks.AIR && !"minecraft:air".equals(rl.toString())) ? Blocks.OAK_PLANKS : b;
     }
 
+    public static net.minecraft.world.level.block.state.BlockState resolveState(String blockSpec) {
+        Block block = resolveBlock(blockSpec);
+        net.minecraft.world.level.block.state.BlockState state = block.defaultBlockState();
+        if (blockSpec == null) return state;
+        int start = blockSpec.indexOf('[');
+        int end = blockSpec.indexOf(']');
+        if (start < 0 || end <= start) return state;
+
+        String rawProps = blockSpec.substring(start + 1, end);
+        for (String pair : rawProps.split(",")) {
+            String[] kv = pair.split("=", 2);
+            if (kv.length != 2) continue;
+            String key = kv[0].trim().toLowerCase();
+            String value = kv[1].trim().toLowerCase();
+            net.minecraft.world.level.block.state.properties.Property<?> prop = state.getBlock().getStateDefinition().getProperty(key);
+            if (prop != null) {
+                state = applyProperty(state, prop, value);
+            }
+        }
+        return state;
+    }
+
+    private static <T extends Comparable<T>> net.minecraft.world.level.block.state.BlockState applyProperty(
+        net.minecraft.world.level.block.state.BlockState state,
+        net.minecraft.world.level.block.state.properties.Property<T> prop,
+        String rawValue
+    ) {
+        java.util.Optional<T> parsed = prop.getValue(rawValue);
+        return parsed.map(v -> state.setValue(prop, v)).orElse(state);
+    }
+
     private static String sanitizeBlockId(String raw) {
         String normalized = raw == null ? "minecraft:oak_planks" : raw.trim().toLowerCase();
-        if (!normalized.contains(":")) normalized = "minecraft:" + normalized;
-        if (FORBIDDEN_BLOCKS.contains(normalized)) return null;
-        ResourceLocation rl = ResourceLocation.tryParse(normalized);
+        String base = stripProperties(normalized);
+        if (FORBIDDEN_BLOCKS.contains(base)) return null;
+        ResourceLocation rl = ResourceLocation.tryParse(base);
         if (rl == null || !ForgeRegistries.BLOCKS.containsKey(rl)) {
-            if (normalized.contains("glass")) return "minecraft:glass_pane";
-            if (normalized.contains("stone")) return "minecraft:cobblestone";
-            if (normalized.contains("log") || normalized.contains("pillar")) return "minecraft:oak_log";
-            if (normalized.contains("roof") || normalized.contains("stair")) return "minecraft:oak_planks";
+            if (base.contains("glass")) return "minecraft:glass_pane";
+            if (base.contains("stone")) return "minecraft:cobblestone";
+            if (base.contains("log") || base.contains("pillar")) return "minecraft:oak_log";
+            if (base.contains("roof") || base.contains("stair")) return "minecraft:oak_planks";
             return "minecraft:oak_planks";
         }
-        return rl.toString();
+        int bracket = normalized.indexOf('[');
+        return bracket >= 0 ? rl + normalized.substring(bracket) : rl.toString();
     }
 
     private static String stripCodeFences(String text) {

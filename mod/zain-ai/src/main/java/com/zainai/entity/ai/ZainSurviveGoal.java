@@ -1,6 +1,7 @@
 package com.zainai.entity.ai;
 
 import com.zainai.data.SkillType;
+import com.zainai.entity.ZainEmote;
 import com.zainai.entity.ZainEntity;
 import com.zainai.entity.ZainMood;
 import net.minecraft.core.BlockPos;
@@ -59,7 +60,10 @@ public class ZainSurviveGoal extends Goal {
             zain.setCurrentTask("Escaping fire/lava!");
             if (zain.isInLava() && ZainInventoryManager.consumeItem(zain.getBackpack(), Items.WATER_BUCKET, 1)) {
                 level.setBlockAndUpdate(zain.blockPosition(), Blocks.WATER.defaultBlockState());
-                zain.tryAddToBackpack(new ItemStack(Items.BUCKET));
+                ItemStack emptyBucket = new ItemStack(Items.BUCKET);
+                if (!zain.tryAddToBackpack(emptyBucket)) {
+                    zain.spawnAtLocation(emptyBucket);
+                }
             }
             return;
         }
@@ -77,6 +81,7 @@ public class ZainSurviveGoal extends Goal {
                 food.shrink(1);
                 if (food.isEmpty()) zain.getBackpack().setItem(foodSlot, ItemStack.EMPTY);
                 zain.playSound(SoundEvents.GENERIC_EAT, 0.8f, 1.0f);
+                zain.triggerEmote(ZainEmote.EAT);
                 zain.awardSkillXp(SkillType.SURVIVAL, 8, "ate food to stay healthy");
                 eatCooldown = 50;
                 zain.setCurrentTask("Eating food to recover");

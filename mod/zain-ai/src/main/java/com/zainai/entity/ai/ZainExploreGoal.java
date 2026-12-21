@@ -26,9 +26,15 @@ import java.util.EnumSet;
  */
 public class ZainExploreGoal extends Goal {
     private final ZainEntity zain;
+    private final ZainBlockNavigator blockNav = new ZainBlockNavigator();
     private int wanderCooldown = 0;
     private int villageCheckCooldown = 0;
     private int torchCooldown = 0;
+    private int recordCooldown = 0;
+    private int resourceScanCooldown = 0;
+    private int stuckTicks = 0;
+    private BlockPos lastPos = BlockPos.ZERO;
+    private BlockPos activeDest = null;
 
     public ZainExploreGoal(ZainEntity zain) {
         this.zain = zain;
@@ -44,15 +50,65 @@ public class ZainExploreGoal extends Goal {
     public void start() {
         zain.setMood(ZainMood.CURIOUS);
         zain.setCurrentTask("Exploring nearby surroundings");
+        activeDest = null;
+        stuckTicks = 0;
     }
 
     @Override
     public void tick() {
         if (!(zain.level() instanceof ServerLevel sl)) return;
-
-        // Place torch in dark caves/areas
-        if (torchCooldown > 0) torchCooldown--;
+        ZainSavedData data = ZainSavedData.get(sl);
         BlockPos pos = zain.blockPosition();
+        long gameTime = sl.getGameTime();
+
+        // Return home automatically if survival conditions require it (night + low HP or no food)
+        BlockPos dimHome = data.getHome(sl.dimension().location().toString());
+        if (!sl.isDay() && (zain.getHealth() < 12.0f || zain.getFoodLevel() <= 4) && dimHome != null) {
+            BlockPos home = dimHome;
+            if (sl.hasChunkAt(home)) {
+                zain.getNavigation().moveTo(home.getX() + 0.5, home.getY(), home.getZ() + 0.5, 1.22D);
+                zain.setAutonomousTaskActive(false);
+                zain.setZainState(ZainState.FOLLOW);
+                zain.setCurrentTask("Retreating home to recover");
+                zain.sendLocalizedToOwner(
+                    "Raat hai aur health/food kam hai — ghar ki taraf ja raha hoon!",
+                    "It's night and I'm low on health/food — heading back toward home!",
+                    "رات ہے اور صحت کم ہے، گھر کی طرف جا رہا ہوں!",
+                    ZainMood.CAUTIOUS
+                );
+                return;
+            }
+        }
+
+        // Remember lava/fire hazard zones so future routes avoid them
+        if (sl.getBlockState(pos.below()).is(Blocks.LAVA) || ZainBlockNavigator.isDangerousEdge(sl, pos)) {
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    if (sl.getBlockState(pos.offset(dx, -1, dz)).is(Blocks.LAVA)) {
+                        data.recordDangerSpot(pos.offset(dx, -1, dz));
+                    }
+                }
+            }
+        }
+
+        // Throttled explored-region logging (every 40 ticks instead of every single tick)
+        if (recordCooldown > 0) {
+            recordCooldown--;
+        } else {
+            recordCooldown = 40;
+            data.recordExploredSpot(pos);
+        }
+
+        // Scan nearby exposed ores, trees, and dark cave entrances to remember real resource sites
+        if (resourceScanCooldown > 0) {
+            resourceScanCooldown--;
+        } else {
+            resourceScanCooldown = 80;
+            scanAndRememberResources(sl, data, pos, gameTime);
+        }
+
+        // Place torch in dark caves/areas using real backpack torches
+        if (torchCooldown > 0) torchCooldown--;
         if (torchCooldown == 0 && sl.getBrightness(LightLayer.BLOCK, pos) <= 4 && sl.getBrightness(LightLayer.SKY, pos) <= 6) {
             if (sl.isEmptyBlock(pos) && sl.getBlockState(pos.below()).isSolidRender(sl, pos.below())
                 && ZainInventoryManager.consumeItem(zain.getBackpack(), Items.TORCH, 1)) {
@@ -69,7 +125,6 @@ public class ZainExploreGoal extends Goal {
             villageCheckCooldown = 400;
             BlockPos village = sl.findNearestMapStructure(StructureTags.VILLAGE, pos, 24, false);
             if (village != null && village.distSqr(pos) < 160 * 160) {
-                ZainSavedData data = ZainSavedData.get(sl);
                 if (!data.getLandmarks().containsKey("village")) {
                     data.setLandmark("village", village);
                     data.addMemory(MemoryEntry.Category.LANDMARK, "Discovered a village near " + village.toShortString());
@@ -85,17 +140,76 @@ public class ZainExploreGoal extends Goal {
             }
         }
 
+        // Use real parkour/bridging when exploring across gaps
+        if (activeDest != null && pos.equals(lastPos)) {
+            if (++stuckTicks >= 24) {
+                if (!blockNav.tryParkourJump(zain, sl, activeDest)) {
+                    blockNav.tryBridgeGap(zain, sl, activeDest);
+                }
+                stuckTicks = 0;
+            }
+        } else {
+            lastPos = pos;
+            stuckTicks = 0;
+        }
+
         if (wanderCooldown > 0) {
             wanderCooldown--;
             return;
         }
 
-        int range = Math.min(20, 10 + zain.getSkills().explorationBonusRadius() / 2);
-        Vec3 dest = DefaultRandomPos.getPos(zain, range, 5);
-        if (dest != null) {
-            zain.getNavigation().moveTo(dest.x, dest.y, dest.z, 1.05D);
+        int range = Math.min(22, 10 + zain.getSkills().explorationBonusRadius() / 2);
+        BlockPos bestDest = null;
+        double bestScore = -Double.MAX_VALUE;
+        for (int attempt = 0; attempt < 6; attempt++) {
+            Vec3 dest = DefaultRandomPos.getPos(zain, range, 5);
+            if (dest == null) continue;
+            BlockPos destPos = BlockPos.containing(dest);
+            if (data.isNearDangerSpot(destPos, 10.0)) continue;
+            // Score unvisited spots higher than already-explored terrain
+            double minExploredSq = 64.0 * 64.0;
+            for (BlockPos exp : data.getExploredSpots()) {
+                double d = exp.distSqr(destPos);
+                if (d < minExploredSq) minExploredSq = d;
+            }
+            if (minExploredSq > bestScore) {
+                bestScore = minExploredSq;
+                bestDest = destPos;
+            }
+        }
+        if (bestDest != null) {
+            activeDest = bestDest;
+            zain.getNavigation().moveTo(bestDest.getX() + 0.5, bestDest.getY(), bestDest.getZ() + 0.5, 1.05D);
             wanderCooldown = Math.max(50, ZainConfig.COMMON.aiScanCooldownTicks.get() * 2);
             zain.awardSkillXp(SkillType.EXPLORATION, 4, "scouted terrain");
+        }
+    }
+
+    private void scanAndRememberResources(ServerLevel sl, ZainSavedData data, BlockPos center, long gameTime) {
+        int r = 8;
+        for (int dx = -r; dx <= r; dx += 2) {
+            for (int dy = -4; dy <= 4; dy += 2) {
+                for (int dz = -r; dz <= r; dz += 2) {
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (!sl.hasChunkAt(p)) continue;
+                    net.minecraft.world.level.block.state.BlockState st = sl.getBlockState(p);
+                    if (st.isAir()) {
+                        if (dy <= -2 && sl.getBrightness(LightLayer.SKY, p) <= 2 && sl.getBrightness(LightLayer.BLOCK, p) <= 4) {
+                            data.recordResourceSpot("cave", p, gameTime);
+                        }
+                        continue;
+                    }
+                    String path = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(st.getBlock()).getPath();
+                    if (path.contains("diamond_ore")) data.recordResourceSpot("diamond", p, gameTime);
+                    else if (path.contains("iron_ore")) data.recordResourceSpot("iron", p, gameTime);
+                    else if (path.contains("coal_ore")) data.recordResourceSpot("coal", p, gameTime);
+                    else if (path.contains("gold_ore")) data.recordResourceSpot("gold", p, gameTime);
+                    else if (path.contains("copper_ore")) data.recordResourceSpot("copper", p, gameTime);
+                    else if (path.contains("redstone_ore")) data.recordResourceSpot("redstone", p, gameTime);
+                    else if (path.contains("lapis_ore")) data.recordResourceSpot("lapis", p, gameTime);
+                    else if (st.is(net.minecraft.tags.BlockTags.LOGS)) data.recordResourceSpot("wood", p, gameTime);
+                }
+            }
         }
     }
 }

@@ -58,6 +58,7 @@ public final class C2SZainBuildActionPacket {
             } else {
                 data.setActiveBuildPlan(null);
                 if (zain != null) {
+                    zain.setResumeBuildWhenGathered(false);
                     zain.setZainState(ZainState.FOLLOW);
                     zain.setCurrentTask("Build plan cancelled");
                     zain.sendChatToOwner("Got it, cancelling that build plan.", ZainMood.CHEERFUL, "en");

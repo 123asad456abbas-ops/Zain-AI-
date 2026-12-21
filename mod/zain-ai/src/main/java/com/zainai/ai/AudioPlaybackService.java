@@ -7,6 +7,7 @@ import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.DataLine;
 import javax.sound.sampled.FloatControl;
 import javax.sound.sampled.LineUnavailableException;
+import javax.sound.sampled.Mixer;
 import javax.sound.sampled.SourceDataLine;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -15,20 +16,33 @@ import java.util.function.Consumer;
 /**
  * Plays back 24 kHz, 16-bit signed little-endian mono PCM audio chunks streamed
  * from Gemini Live API on a dedicated daemon thread.
- * Supports instant flush/interruption, live volume control, and speaking-state callbacks.
+ * Falls back across common speaker formats (48 kHz / 44.1 kHz, mono / stereo)
+ * so headsets and Windows sound cards always produce audible speech.
  */
 public final class AudioPlaybackService {
     public static final AudioFormat OUTPUT_FORMAT = new AudioFormat(24000.0F, 16, 1, true, false);
+    private static final AudioFormat[] FALLBACK_FORMATS = {
+        OUTPUT_FORMAT,
+        new AudioFormat(48000.0F, 16, 1, true, false),
+        new AudioFormat(48000.0F, 16, 2, true, false),
+        new AudioFormat(44100.0F, 16, 2, true, false),
+        new AudioFormat(44100.0F, 16, 1, true, false),
+        new AudioFormat(24000.0F, 16, 2, true, false)
+    };
 
-    private final LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<>(200);
+    private final LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<>(240);
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean playing = new AtomicBoolean(false);
     private volatile double liveVolume = -1.0;
+    private volatile String lastError = "";
     private volatile Consumer<Boolean> onSpeakingChanged;
+    private AudioFormat activeFormat = OUTPUT_FORMAT;
     private SourceDataLine speakerLine;
     private Thread playbackThread;
 
     public boolean isPlaying() { return playing.get(); }
+    public boolean isRunning() { return running.get(); }
+    public String getLastError() { return lastError; }
 
     public void setOnSpeakingChanged(Consumer<Boolean> listener) {
         this.onSpeakingChanged = listener;
@@ -59,30 +73,58 @@ public final class AudioPlaybackService {
         }
     }
 
-    public void start() {
-        if (running.get()) return;
+    public boolean start() {
+        if (running.get()) return true;
+        lastError = "";
         try {
-            DataLine.Info info = new DataLine.Info(SourceDataLine.class, OUTPUT_FORMAT);
-            if (!AudioSystem.isLineSupported(info)) return;
-            speakerLine = (SourceDataLine) AudioSystem.getLine(info);
-            speakerLine.open(OUTPUT_FORMAT, 24000);
+            speakerLine = openBestSupportedLine();
+            if (speakerLine == null) {
+                lastError = "No compatible speaker/headphone output line found.";
+                return false;
+            }
+            int bufSize = Math.max(24000, Math.round(activeFormat.getSampleRate()) * activeFormat.getFrameSize() / 2);
+            speakerLine.open(activeFormat, bufSize);
             applyVolume();
             speakerLine.start();
-        } catch (LineUnavailableException | SecurityException e) {
+        } catch (LineUnavailableException | SecurityException | IllegalArgumentException e) {
+            lastError = "Audio output error: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             speakerLine = null;
-            return;
+            return false;
         }
 
         running.set(true);
         playbackThread = new Thread(this::playbackLoop, "ZainAI-VoicePlayback");
         playbackThread.setDaemon(true);
         playbackThread.start();
+        return true;
+    }
+
+    private SourceDataLine openBestSupportedLine() throws LineUnavailableException {
+        for (AudioFormat fmt : FALLBACK_FORMATS) {
+            DataLine.Info info = new DataLine.Info(SourceDataLine.class, fmt);
+            if (AudioSystem.isLineSupported(info)) {
+                activeFormat = fmt;
+                return (SourceDataLine) AudioSystem.getLine(info);
+            }
+        }
+        for (Mixer.Info mixerInfo : AudioSystem.getMixerInfo()) {
+            try {
+                Mixer mixer = AudioSystem.getMixer(mixerInfo);
+                for (AudioFormat fmt : FALLBACK_FORMATS) {
+                    DataLine.Info info = new DataLine.Info(SourceDataLine.class, fmt);
+                    if (mixer.isLineSupported(info)) {
+                        activeFormat = fmt;
+                        return (SourceDataLine) mixer.getLine(info);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        return null;
     }
 
     public void enqueue(byte[] pcm24k) {
         if (pcm24k == null || pcm24k.length == 0) return;
-        if (!running.get()) start();
-        if (!running.get()) return;
+        if (!running.get() && !start()) return;
         queue.offer(pcm24k);
     }
 
@@ -100,17 +142,67 @@ public final class AudioPlaybackService {
     private void playbackLoop() {
         while (running.get() && speakerLine != null) {
             try {
-                byte[] chunk = queue.take();
+                byte[] chunk = queue.poll(120, java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (chunk == null) {
+                    if (playing.get() && isHardwareBufferEmpty()) {
+                        updatePlaying(false);
+                    }
+                    continue;
+                }
                 updatePlaying(true);
                 applyVolume();
-                speakerLine.write(chunk, 0, chunk.length);
-                if (queue.isEmpty()) updatePlaying(false);
+                byte[] converted = convertFrom24kMonoLE(chunk, activeFormat);
+                speakerLine.write(converted, 0, converted.length);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                break;
+            } catch (Exception e) {
+                lastError = "Playback write failed: " + e.getMessage();
                 break;
             }
         }
         updatePlaying(false);
+    }
+
+    private boolean isHardwareBufferEmpty() {
+        if (speakerLine == null) return true;
+        int buffered = speakerLine.getBufferSize() - speakerLine.available();
+        return buffered <= 1024;
+    }
+
+    /** Converts 24 kHz mono 16-bit LE PCM to the speaker's actual sample rate and channel count. */
+    private static byte[] convertFrom24kMonoLE(byte[] pcm24k, AudioFormat dst) {
+        int dstChannels = Math.max(1, dst.getChannels());
+        float dstRate = dst.getSampleRate();
+        if (dstChannels == 1 && Math.abs(dstRate - 24000.0F) < 1.0F) {
+            return pcm24k;
+        }
+        int srcSamples = pcm24k.length / 2;
+        if (srcSamples <= 0) return new byte[0];
+
+        double ratio = dstRate / 24000.0;
+        int outSamples = Math.max(1, (int) Math.round(srcSamples * ratio));
+        byte[] out = new byte[outSamples * dstChannels * 2];
+
+        for (int i = 0; i < outSamples; i++) {
+            double srcPos = i / ratio;
+            int idx = Math.min(srcSamples - 1, (int) srcPos);
+            int next = Math.min(srcSamples - 1, idx + 1);
+            double frac = srcPos - idx;
+
+            short s0 = (short) (((pcm24k[idx * 2 + 1]) << 8) | (pcm24k[idx * 2] & 0xFF));
+            short s1 = (short) (((pcm24k[next * 2 + 1]) << 8) | (pcm24k[next * 2] & 0xFF));
+            short sample = (short) Math.round(s0 * (1.0 - frac) + s1 * frac);
+
+            byte lo = (byte) (sample & 0xFF);
+            byte hi = (byte) ((sample >> 8) & 0xFF);
+            int base = i * dstChannels * 2;
+            for (int c = 0; c < dstChannels; c++) {
+                out[base + c * 2] = lo;
+                out[base + c * 2 + 1] = hi;
+            }
+        }
+        return out;
     }
 
     private void applyVolume() {

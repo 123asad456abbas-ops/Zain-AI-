@@ -39,7 +39,7 @@ public final class BedSleepEvents {
         if (zain == null || zain.distanceTo(player) > 24.0F) return;
         zain.setMood(ZainMood.CHEERFUL);
         zain.addFriendship(2);
-        zain.setFoodLevel(Math.min(20, zain.getFoodLevel() + 2));
+        zain.heal(2.0F);
         zain.setCurrentTask("Ready for a new day");
         zain.sendLocalizedToOwner(
             "Good morning! Naya din, naya adventure — aaj kya karein?",

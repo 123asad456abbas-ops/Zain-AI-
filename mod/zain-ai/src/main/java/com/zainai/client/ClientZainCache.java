@@ -55,23 +55,52 @@ public final class ClientZainCache {
     public static final List<ChatLine> chatLog = new CopyOnWriteArrayList<>();
     public static final List<Path> selectedMediaFiles = new CopyOnWriteArrayList<>();
     public static String analyzeStatus = "";
+    public static String lastVoiceError = "";
 
     private static final GeminiLiveClient LIVE_CLIENT = new GeminiLiveClient();
     private static final GeminiTextVisionClient VISION_CLIENT = new GeminiTextVisionClient();
     private static long lastContextPushMs = 0L;
+    private static GeminiConnectionStatus lastNotifiedStatus = GeminiConnectionStatus.DISCONNECTED;
 
     static {
         LIVE_CLIENT.setListeners(
             (speaker, text) -> Minecraft.getInstance().execute(() -> appendStreamingTranscript(speaker, text)),
             (toolName, args) -> Minecraft.getInstance().execute(() -> dispatchLiveToolCall(toolName, args)),
-            status -> {}
+            status -> Minecraft.getInstance().execute(() -> notifyVoiceStatusChange(status))
         );
+        LIVE_CLIENT.setDiagnosticListener(msg -> Minecraft.getInstance().execute(() -> {
+            lastVoiceError = msg;
+            showLocalChat("§e[Zain Voice] §f" + msg);
+        }));
         LIVE_CLIENT.setOnSpeakingChanged(speaking -> {
             Minecraft mc = Minecraft.getInstance();
             if (mc.player != null && mc.getConnection() != null) {
                 mc.execute(() -> ModNetwork.CHANNEL.sendToServer(new C2SZainSpeakingPacket(speaking)));
             }
         });
+    }
+
+    private static void notifyVoiceStatusChange(GeminiConnectionStatus status) {
+        if (status == lastNotifiedStatus) return;
+        lastNotifiedStatus = status;
+        switch (status) {
+            case LIVE_VOICE_ACTIVE -> {
+                lastVoiceError = "";
+                showLocalChat("§a[Zain Voice] §fLive voice connected! "
+                    + (isPushToTalkMode() ? "Hold V to speak." : "Speak normally (press V to mute)."));
+            }
+            case TEXT_READY -> showLocalChat("§e[Zain Voice] §fConnected in text-only mode (mic unavailable — chat still works!).");
+            case NO_API_KEY -> showLocalChat("§c[Zain Voice] §fNo API key saved! Press Z -> Key tab to enter your Gemini key.");
+            case ERROR -> showLocalChat("§c[Zain Voice] §fVoice connection failed. " + (lastVoiceError.isEmpty() ? "Check key/internet." : lastVoiceError));
+            default -> {}
+        }
+    }
+
+    private static void showLocalChat(String formattedLine) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null) {
+            mc.player.displayClientMessage(net.minecraft.network.chat.Component.literal(formattedLine), false);
+        }
     }
 
     private ClientZainCache() {}
@@ -288,7 +317,9 @@ public final class ClientZainCache {
 
     public static void toggleMuteOrStartVoice() {
         if (!LIVE_CLIENT.getCapture().isRunning()) {
-            connectVoiceSession();
+            if (!LIVE_CLIENT.isSessionActive()) {
+                connectVoiceSession();
+            }
         } else {
             LIVE_CLIENT.getCapture().setMuted(!LIVE_CLIENT.getCapture().isMuted());
         }
@@ -301,9 +332,9 @@ public final class ClientZainCache {
     public static void sendPlayerChat(String message) {
         if (message == null || message.isBlank()) return;
         appendChat("You", message);
-        if (LIVE_CLIENT.getStatus() == GeminiConnectionStatus.LIVE_VOICE_ACTIVE) {
-            LIVE_CLIENT.sendTextMessage(message);
-        } else {
+        boolean sentLive = LIVE_CLIENT.getStatus() == GeminiConnectionStatus.LIVE_VOICE_ACTIVE
+            && LIVE_CLIENT.sendTextMessage(message);
+        if (!sentLive) {
             ModNetwork.CHANNEL.sendToServer(new C2SZainChatPacket(message));
         }
     }
@@ -328,30 +359,40 @@ public final class ClientZainCache {
                 for (Path p : snapshot) {
                     if (!Files.isRegularFile(p)) continue;
                     if (VideoFrameExtractor.isVideoFile(p)) {
-                        analyzeStatus = "Extracting frames from " + p.getFileName() + "...";
+                        String fileName = p.getFileName().toString();
+                        Minecraft.getInstance().execute(() ->
+                            analyzeStatus = "Extracting frames from " + fileName + "...");
                         VideoFrameExtractor.ExtractionResult ex = VideoFrameExtractor.extractKeyFrames(p, 6);
-                        if (!ex.ok()) {
-                            analyzeStatus = ex.message();
-                            continue;
-                        }
-                        for (Path fp : ex.frames()) {
-                            byte[] fBytes = Files.readAllBytes(fp);
-                            if (fBytes.length <= 4_000_000) {
-                                frames.add(new GeminiTextVisionClient.MediaFrame("image/jpeg", Base64.getEncoder().encodeToString(fBytes)));
+                        try {
+                            if (!ex.ok()) {
+                                String errMsg = ex.message();
+                                Minecraft.getInstance().execute(() -> analyzeStatus = errMsg);
+                                continue;
                             }
+                            for (Path fp : ex.frames()) {
+                                byte[] fBytes = Files.readAllBytes(fp);
+                                if (fBytes.length <= 4_000_000) {
+                                    frames.add(new GeminiTextVisionClient.MediaFrame("image/jpeg", Base64.getEncoder().encodeToString(fBytes)));
+                                }
+                            }
+                        } finally {
+                            ex.cleanup();
                         }
                         continue;
                     }
                     byte[] bytes = Files.readAllBytes(p);
                     if (bytes.length > 4_000_000) continue; // Keep lightweight for low-end PCs
                     String lower = p.getFileName().toString().toLowerCase();
-                    String mime = lower.endsWith(".png") ? "image/png" : "image/jpeg";
+                    String mime = lower.endsWith(".png") ? "image/png"
+                        : lower.endsWith(".webp") ? "image/webp" : "image/jpeg";
                     frames.add(new GeminiTextVisionClient.MediaFrame(mime, Base64.getEncoder().encodeToString(bytes)));
                 }
                 if (frames.isEmpty()) {
-                    if (analyzeStatus.isBlank() || analyzeStatus.startsWith("Analyzing")) {
-                        analyzeStatus = "No readable PNG/JPG or video frames found.";
-                    }
+                    Minecraft.getInstance().execute(() -> {
+                        if (analyzeStatus.isBlank() || analyzeStatus.startsWith("Analyzing")) {
+                            analyzeStatus = "No readable PNG/JPG or video frames found.";
+                        }
+                    });
                     return;
                 }
                 VISION_CLIENT.analyzeBuildMediaAsync(userPrompt, frames).thenAccept(reply ->
@@ -365,15 +406,25 @@ public final class ClientZainCache {
                     })
                 );
             } catch (Exception e) {
-                analyzeStatus = "Error reading file: " + e.getMessage();
+                String msg = "Error reading file: " + e.getMessage();
+                Minecraft.getInstance().execute(() -> analyzeStatus = msg);
             }
         }, "ZainAI-MediaAnalyze").start();
     }
 
     private static void dispatchLiveToolCall(String name, JsonObject args) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && !mc.isSameThread()) {
+            mc.execute(() -> dispatchLiveToolCall(name, args));
+            return;
+        }
         switch (name) {
             case "set_mode" -> {
                 String mode = args.has("mode") ? args.get("mode").getAsString().toUpperCase() : "FOLLOW";
+                if ("BUILD".equals(mode)) {
+                    ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(C2SZainCommandPacket.Action.REQUEST_BUILD, "cottage"));
+                    return;
+                }
                 C2SZainCommandPacket.Action act = switch (mode) {
                     case "STAY" -> C2SZainCommandPacket.Action.STAY;
                     case "EXPLORE" -> C2SZainCommandPacket.Action.EXPLORE;
@@ -388,12 +439,47 @@ public final class ClientZainCache {
             case "mine_resource" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
                 C2SZainCommandPacket.Action.MINE,
                 args.has("resource") ? args.get("resource").getAsString() : "ore"));
+            case "collect_resource" -> {
+                String res = args.has("resource") ? args.get("resource").getAsString() : "oak_log";
+                int cnt = args.has("count") ? Math.max(1, Math.min(64, args.get("count").getAsInt())) : 10;
+                ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                    C2SZainCommandPacket.Action.MINE, res + ":" + cnt));
+            }
+            case "give_item" -> {
+                String item = args.has("item") ? args.get("item").getAsString() : "wood";
+                int cnt = args.has("count") ? Math.max(1, Math.min(64, args.get("count").getAsInt())) : 4;
+                ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                    C2SZainCommandPacket.Action.GIVE_ITEM, item + ":" + cnt));
+            }
             case "craft_item" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
                 C2SZainCommandPacket.Action.CRAFT,
                 args.has("item") ? args.get("item").getAsString() : "torch"));
             case "start_build" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
                 C2SZainCommandPacket.Action.REQUEST_BUILD,
                 args.has("structure") ? args.get("structure").getAsString() : "cottage"));
+            case "attack_mob" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.ATTACK_MOB,
+                args.has("mob_type") ? args.get("mob_type").getAsString() : "nearest"));
+            case "protect_player" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.PROTECT,
+                args.has("active") ? args.get("active").getAsString() : "true"));
+            case "open_inventory" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.OPEN_BACKPACK, ""));
+            case "fetch_from_chest" -> {
+                String item = args.has("item") ? args.get("item").getAsString() : "wood";
+                int cnt = args.has("count") ? Math.max(1, Math.min(64, args.get("count").getAsInt())) : 8;
+                ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                    C2SZainCommandPacket.Action.FETCH_FROM_CHEST, item + ":" + cnt));
+            }
+            case "store_in_chest" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.DEPOSIT_TO_CHEST, ""));
+            case "equip_gear" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.EQUIP_GEAR, ""));
+            case "go_home" -> {
+                String act = args.has("action") ? args.get("action").getAsString().toLowerCase() : "go";
+                ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                    "set".equals(act) ? C2SZainCommandPacket.Action.SET_HOME : C2SZainCommandPacket.Action.GO_HOME, ""));
+            }
             case "remember_fact" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
                 C2SZainCommandPacket.Action.REMEMBER_FACT,
                 args.has("fact") ? args.get("fact").getAsString() : ""));
