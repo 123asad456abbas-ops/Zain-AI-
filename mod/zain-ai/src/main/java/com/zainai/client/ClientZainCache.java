@@ -45,9 +45,9 @@ public final class ClientZainCache {
     public static int foodLevel = 20;
     public static int friendship = 80;
     public static SkillSet skills = new SkillSet();
-    public static List<MemoryEntry> recentMemories = new ArrayList<>();
-    public static List<String> personalGoals = new ArrayList<>();
-    public static List<String> landmarks = new ArrayList<>();
+    public static List<MemoryEntry> recentMemories = new CopyOnWriteArrayList<>();
+    public static List<String> personalGoals = new CopyOnWriteArrayList<>();
+    public static List<String> landmarks = new CopyOnWriteArrayList<>();
     public static String inventorySummary = "empty";
     public static BuildPlan activeBuildPlan = null;
     public static String languagePreference = "roman_urdu";
@@ -129,11 +129,11 @@ public final class ClientZainCache {
         foodLevel = pkt.foodLevel;
         friendship = pkt.friendship;
         skills = pkt.skills;
-        recentMemories = new ArrayList<>(pkt.recentMemories);
+        recentMemories = new CopyOnWriteArrayList<>(pkt.recentMemories == null ? List.of() : pkt.recentMemories);
         inventorySummary = pkt.inventorySummary;
         activeBuildPlan = pkt.activeBuildPlan;
-        personalGoals = new ArrayList<>(pkt.personalGoals);
-        landmarks = new ArrayList<>(pkt.landmarks);
+        personalGoals = new CopyOnWriteArrayList<>(pkt.personalGoals == null ? List.of() : pkt.personalGoals);
+        landmarks = new CopyOnWriteArrayList<>(pkt.landmarks == null ? List.of() : pkt.landmarks);
         if (pkt.languagePreference != null && !pkt.languagePreference.isBlank()) {
             languagePreference = pkt.languagePreference;
         }
@@ -297,6 +297,7 @@ public final class ClientZainCache {
     public static void connectVoiceSession() {
         Minecraft mc = Minecraft.getInstance();
         String playerName = mc.player != null ? mc.player.getGameProfile().getName() : "Player";
+        String lifeContext = buildClientLifeContext(mc);
         String sysPrompt = ZainPersonality.buildSystemInstruction(
             playerName,
             languagePreference,
@@ -310,9 +311,40 @@ public final class ClientZainCache {
             skills,
             recentMemories,
             inventorySummary,
-            activeBuildPlan != null ? activeBuildPlan.toSummaryLine() : ""
+            activeBuildPlan != null ? activeBuildPlan.toSummaryLine() : "",
+            "",
+            lifeContext
         );
         new Thread(() -> LIVE_CLIENT.connect(sysPrompt), "ZainAI-LiveConnect").start();
+    }
+
+    private static String buildClientLifeContext(Minecraft mc) {
+        if (mc == null || mc.level == null || mc.player == null) return "living day-to-day";
+        long day = Math.max(1L, (mc.level.getDayTime() / 24000L) + 1L);
+        long t = mc.level.getDayTime() % 24000L;
+        String phase = t < 6000L ? "Morning" : t < 11000L ? "Afternoon" : t < 13000L ? "Evening" : "Night";
+        String weather = mc.level.isThundering() ? "thunderstorm" : mc.level.isRaining() ? "rain" : "clear";
+        String dim = mc.level.dimension().location().getPath();
+        String biome = "wilderness";
+        try {
+            biome = mc.level.getBiome(mc.player.blockPosition())
+                .unwrapKey()
+                .map(k -> k.location().getPath().replace('_', ' '))
+                .orElse("wilderness");
+        } catch (Throwable ignored) {}
+        StringBuilder sb = new StringBuilder();
+        sb.append("World: Day ").append(day)
+            .append(", ").append(phase)
+            .append(", Weather: ").append(weather)
+            .append(", Biome: ").append(biome)
+            .append(" (").append(dim).append(")");
+        if (!personalGoals.isEmpty()) {
+            sb.append(" | Personal goals: ").append(String.join("; ", personalGoals));
+        }
+        if (!landmarks.isEmpty()) {
+            sb.append(" | Landmarks: ").append(String.join(", ", landmarks));
+        }
+        return sb.toString();
     }
 
     public static void toggleMuteOrStartVoice() {

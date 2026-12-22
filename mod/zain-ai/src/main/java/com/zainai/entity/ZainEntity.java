@@ -136,6 +136,9 @@ public class ZainEntity extends PathfinderMob {
     private BlockPos pendingChestPos = null;
     private long ownerCommandActiveUntilTick = 0L;
     private boolean autonomousTaskActive = false;
+    private boolean deliverToOwnerAfterMine = false;
+    private String deliverQuery = "";
+    private int deliverRequestedCount = 0;
     private int chunkTicketTicker = 0;
     private int lastForcedChunkX = Integer.MIN_VALUE;
     private int lastForcedChunkZ = Integer.MIN_VALUE;
@@ -254,8 +257,31 @@ public class ZainEntity extends PathfinderMob {
     public void setAutonomous(boolean auto) {
         this.entityData.set(DATA_AUTONOMOUS, auto);
         if (this.level() instanceof ServerLevel sl) {
-            ZainSavedData.get(sl).setAutonomous(auto);
+            ZainSavedData data = ZainSavedData.get(sl);
+            data.setAutonomous(auto);
+            if (!auto) {
+                data.setBehaviourMode(ZainBehaviourMode.COMPANION);
+            } else if (data.getBehaviourMode() == ZainBehaviourMode.COMPANION) {
+                data.setBehaviourMode(ZainBehaviourMode.AUTONOMOUS);
+            }
         }
+    }
+
+    public ZainBehaviourMode getBehaviourMode() {
+        if (this.level() instanceof ServerLevel sl) {
+            return ZainSavedData.get(sl).getBehaviourMode();
+        }
+        return isAutonomous() ? ZainBehaviourMode.AUTONOMOUS : ZainBehaviourMode.COMPANION;
+    }
+
+    public void setBehaviourMode(ZainBehaviourMode mode) {
+        ZainBehaviourMode safe = mode == null ? ZainBehaviourMode.AUTONOMOUS : mode;
+        this.entityData.set(DATA_AUTONOMOUS, safe != ZainBehaviourMode.COMPANION);
+        if (this.level() instanceof ServerLevel sl) {
+            ZainSavedData.get(sl).setBehaviourMode(safe);
+        }
+        setCurrentTask("Mode: " + safe.getLabel());
+        syncSnapshotToOwner();
     }
 
     public boolean isSpeaking() { return this.entityData.get(DATA_SPEAKING); }
@@ -366,6 +392,177 @@ public class ZainEntity extends PathfinderMob {
 
     public boolean isAutonomousTaskActive() { return autonomousTaskActive; }
     public void setAutonomousTaskActive(boolean active) { this.autonomousTaskActive = active; }
+
+    public boolean isDeliverToOwnerAfterMine() { return deliverToOwnerAfterMine; }
+    public String getDeliverQuery() { return deliverQuery; }
+    public int getDeliverRequestedCount() { return deliverRequestedCount; }
+    public void clearPendingDelivery() {
+        this.deliverToOwnerAfterMine = false;
+        this.deliverQuery = "";
+        this.deliverRequestedCount = 0;
+    }
+
+    public void pauseActiveTask() {
+        markOwnerCommandActive(1200L);
+        this.resumeBuildWhenGathered = false;
+        clearPendingChestTask();
+        clearPendingDelivery();
+        setRequestedMineCount(0);
+        setForcedCombatTarget(null);
+        this.getNavigation().stop();
+        setZainState(ZainState.STAY);
+        setCurrentTask("Paused — waiting for your command");
+        syncSnapshotToOwner();
+    }
+
+    /**
+     * Real end-to-end resource gathering & delivery pipeline:
+     * checks backpack first, computes missing count, sends Zain to gather real blocks,
+     * walks back to the owner, transfers exact real items, and confirms actual quantity.
+     */
+    public void requestCollectAndDeliver(ServerPlayer owner, String rawQuery, int requestedCount) {
+        if (owner == null || rawQuery == null || rawQuery.isBlank()) return;
+        setOwner(owner);
+        markOwnerCommandActive(2400L);
+        clearPendingChestTask();
+        setResumeBuildWhenGathered(false);
+
+        String query = rawQuery.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+        int want = Math.max(1, Math.min(64, requestedCount));
+        int alreadyHave = 0;
+        for (int i = 0; i < backpack.getContainerSize(); i++) {
+            ItemStack st = backpack.getItem(i);
+            if (!st.isEmpty() && ZainInventoryManager.matchesItemQuery(st, query)) {
+                alreadyHave += st.getCount();
+            }
+        }
+        if (alreadyHave >= want) {
+            clearPendingDelivery();
+            giveItemToOwner(owner, query, want);
+            return;
+        }
+        int missing = want - alreadyHave;
+        String mineTarget = resolveMineTargetFromQuery(query);
+        this.deliverToOwnerAfterMine = true;
+        this.deliverQuery = query;
+        this.deliverRequestedCount = want;
+        setRequestedMineTarget(mineTarget);
+        setRequestedMineCount(missing);
+        setZainState(ZainState.MINE);
+        setMood(ZainMood.FOCUSED);
+        setCurrentTask("Gathering " + missing + "x " + mineTarget + " to deliver");
+        sendLocalizedToOwner(
+            "Bag mein " + alreadyHave + "/" + want + " " + query.replace('_', ' ') + " hain — baaki " + missing + " khud collect kar ke la raha hoon!",
+            "I have " + alreadyHave + "/" + want + " " + query.replace('_', ' ') + " — heading out to gather the missing " + missing + " and bring them to you!",
+            "بیگ میں " + alreadyHave + "/" + want + " موجود ہیں — باقی " + missing + " جمع کر کے لا رہا ہوں!",
+            ZainMood.FOCUSED
+        );
+        syncSnapshotToOwner();
+    }
+
+    private static String resolveMineTargetFromQuery(String query) {
+        if (query.contains("oak_log") || query.contains("oak_wood")) return "oak_log";
+        if (query.contains("spruce_log") || query.contains("spruce_wood")) return "spruce_log";
+        if (query.contains("birch_log") || query.contains("birch_wood")) return "birch_log";
+        if (query.contains("wood") || query.contains("log") || query.contains("lakri")) return "wood";
+        if (query.contains("stone") || query.contains("cobble") || query.contains("pathar")) return "stone";
+        if (query.contains("iron") || query.contains("loha")) return "iron";
+        if (query.contains("coal")) return "coal";
+        if (query.contains("gold") || query.contains("sona")) return "gold";
+        if (query.contains("diamond") || query.contains("heera")) return "diamond";
+        if (query.contains("copper")) return "copper";
+        if (query.contains("sand")) return "sand";
+        if (query.contains("dirt")) return "dirt";
+        return query;
+    }
+
+    public void completePendingDelivery(ServerPlayer owner) {
+        if (!deliverToOwnerAfterMine || owner == null) return;
+        String query = deliverQuery;
+        int want = Math.max(1, deliverRequestedCount);
+        clearPendingDelivery();
+
+        int transferred = 0;
+        String matchedName = query.replace('_', ' ');
+        for (int i = 0; i < backpack.getContainerSize() && transferred < want; i++) {
+            ItemStack slot = backpack.getItem(i);
+            if (slot.isEmpty() || !ZainInventoryManager.matchesItemQuery(slot, query)) continue;
+            matchedName = slot.getHoverName().getString();
+            int take = Math.min(want - transferred, slot.getCount());
+            ItemStack toGive = slot.split(take);
+            if (slot.isEmpty()) backpack.setItem(i, ItemStack.EMPTY);
+            tossStackToOwner(owner, toGive);
+            transferred += take;
+        }
+        if (transferred > 0) {
+            backpack.setChanged();
+            playSound(SoundEvents.ITEM_PICKUP, 0.5f, 1.15f);
+            triggerEmote(ZainEmote.WAVE);
+            addFriendship(4);
+            if (this.level() instanceof ServerLevel sl) {
+                ZainEconomyManager.recordConsumedCategory(sl, "shared", transferred);
+                ZainSavedData.get(sl).completeMission("deliver_" + query);
+            }
+        }
+        if (transferred >= want) {
+            setMood(ZainMood.PROUD);
+            sendLocalizedToOwner(
+                "Delivery complete dost! Exact " + transferred + "x " + matchedName + " tumhare inventory mein de diye!",
+                "Delivery complete! Handed over " + transferred + "x " + matchedName + " straight from my backpack.",
+                "ڈیلیوری مکمل! " + transferred + "x " + matchedName + " تمہیں دے دیے!",
+                ZainMood.PROUD
+            );
+        } else if (transferred > 0) {
+            setMood(ZainMood.CURIOUS);
+            sendLocalizedToOwner(
+                "Maine " + transferred + "/" + want + " " + matchedName + " de diye — aas paas baaki safe blocks nahi mile.",
+                "Delivered " + transferred + "/" + want + " " + matchedName + " — couldn't find enough more safely nearby.",
+                transferred + "/" + want + " " + matchedName + " دے دیے — باقی قریب نہیں ملے۔",
+                ZainMood.CURIOUS
+            );
+        } else {
+            setMood(ZainMood.CAUTIOUS);
+            sendLocalizedToOwner(
+                "Is area mein koi " + matchedName + " nahi mil saka — doosri jagah chal kar try karein?",
+                "Couldn't gather any " + matchedName + " in this area — want to explore another spot?",
+                "اس علاقے میں " + matchedName + " نہیں ملا — دوسری جگہ چلیں؟",
+                ZainMood.CAUTIOUS
+            );
+        }
+        setZainState(ZainState.FOLLOW);
+        setCurrentTask("Delivered " + transferred + "/" + want + " " + matchedName);
+        syncSnapshotToOwner();
+    }
+
+    /**
+     * Player-like arrival presentation when Zain enters the world (particles, sound, orientation, chat line).
+     * Never registers a fake multiplayer account.
+     */
+    public void announcePlayerStyleJoin(ServerLevel sl, ServerPlayer player, boolean firstEver) {
+        if (sl == null || player == null) return;
+        this.getLookControl().setLookAt(player, 40.0F, 40.0F);
+        sl.sendParticles(ParticleTypes.HAPPY_VILLAGER, getX(), getY() + 1.1, getZ(), 10, 0.35, 0.45, 0.35, 0.04);
+        sl.sendParticles(ParticleTypes.CLOUD, getX(), getY() + 0.2, getZ(), 6, 0.25, 0.1, 0.25, 0.02);
+        this.playSound(SoundEvents.EXPERIENCE_ORB_PICKUP, 0.55f, 1.25f);
+        player.displayClientMessage(Component.literal("§e[Zain] §fZain joined the world."), false);
+        triggerEmote(ZainEmote.WAVE);
+        long day = com.zainai.entity.ai.ZainCampaignManager.getWorldDay(sl);
+        if (firstEver) {
+            sendLocalizedToOwner(
+                "Assalam-o-Alaikum dost! Main Zain hoon (Day " + day + ") — chalo 1000-day survival journey shuru karte hain! Chat ya V se baat karo, Shift+Right-Click se mera bag dekho.",
+                "Hey friend! I'm Zain (Day " + day + ") — ready for our 1000-day survival journey! Talk in chat or hold V for voice, Shift+Right-Click me for my bag.",
+                "السلام علیکم دوست! میں زین ہوں — چلو 1000 دن کا سروائیول سفر شروع کریں!",
+                ZainMood.CHEERFUL
+            );
+        } else {
+            sendLocalizedToOwner(
+                "Wapas aa gaya dost (Day " + day + ")! Chalo mission continue karte hain.",
+                "Back in the world with you (Day " + day + ")! Ready to keep our campaign going.",
+                "واپس آ گیا دوست! چلو ایڈونچر جاری رکھیں۔",
+                ZainMood.CHEERFUL
+            );
+        }
+    }
 
     public void requestDepositSurplusQuiet(BlockPos chestPos) {
         if (chestPos == null) return;
@@ -647,6 +844,9 @@ public class ZainEntity extends PathfinderMob {
     public void sendChatToOwner(String message, ZainMood mood, String lang) {
         ServerPlayer owner = getOwnerPlayer();
         if (owner == null || message == null || message.isBlank()) return;
+        if (this.distanceTo(owner) <= 18.0f && (this.getTarget() == null || !this.getTarget().isAlive())) {
+            this.getLookControl().setLookAt(owner, 30.0F, 30.0F);
+        }
         ModNetwork.CHANNEL.send(
             PacketDistributor.PLAYER.with(() -> owner),
             new S2CZainChatMessagePacket("Zain", message, mood.name(), lang)
@@ -748,16 +948,43 @@ public class ZainEntity extends PathfinderMob {
         setCurrentTask("Heading back to " + player.getGameProfile().getName());
     }
 
+    /**
+     * Physically drops/tosses a REAL ItemStack toward the owner like a player pressing Q.
+     * Prevents Zain's own pickup scanner from sucking it back into his backpack.
+     */
+    public void tossStackToOwner(ServerPlayer owner, ItemStack stack) {
+        if (owner == null || stack == null || stack.isEmpty()) return;
+        this.getLookControl().setLookAt(owner, 45.0F, 45.0F);
+        this.swing(InteractionHand.MAIN_HAND);
+
+        double dx = owner.getX() - this.getX();
+        double dy = (owner.getY() + 0.65) - (this.getY() + 1.15);
+        double dz = owner.getZ() - this.getZ();
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+
+        double spawnX = horiz > 10.0 ? owner.getX() : this.getX() + (horiz > 0.01 ? (dx / horiz) * 0.45 : 0.0);
+        double spawnY = horiz > 10.0 ? owner.getY() + 1.0 : this.getY() + 1.15;
+        double spawnZ = horiz > 10.0 ? owner.getZ() : this.getZ() + (horiz > 0.01 ? (dz / horiz) * 0.45 : 0.0);
+
+        ItemEntity dropped = new ItemEntity(this.level(), spawnX, spawnY, spawnZ, stack.copy());
+        if (horiz <= 10.0 && horiz > 0.05) {
+            double vx = (dx / horiz) * Math.min(0.28, Math.max(0.10, horiz * 0.06));
+            double vz = (dz / horiz) * Math.min(0.28, Math.max(0.10, horiz * 0.06));
+            double vy = Math.min(0.24, Math.max(0.12, 0.16 + dy * 0.05));
+            dropped.setDeltaMovement(vx, vy, vz);
+        } else {
+            dropped.setDeltaMovement(0.0, 0.15, 0.0);
+        }
+        dropped.setThrower(this.getUUID());
+        dropped.setPickUpDelay(10);
+        dropped.getPersistentData().putLong("ZainDroppedUntilTick", this.level().getGameTime() + 140L);
+        this.level().addFreshEntity(dropped);
+    }
+
     public void dropGiftForOwner(ServerPlayer owner, String message) {
         ItemStack gift = ZainInventoryManager.pickGiftItem(backpack, getFriendship());
         if (gift.isEmpty()) return;
-        ItemEntity dropped = new ItemEntity(this.level(), this.getX(), this.getY() + 0.6, this.getZ(), gift);
-        dropped.setDeltaMovement(
-            (owner.getX() - this.getX()) * 0.08,
-            0.22,
-            (owner.getZ() - this.getZ()) * 0.08
-        );
-        this.level().addFreshEntity(dropped);
+        tossStackToOwner(owner, gift);
         if (this.level() instanceof ServerLevel sl) {
             sl.sendParticles(ParticleTypes.HEART, getX(), getY() + 1.4, getZ(), 4, 0.25, 0.25, 0.25, 0.02);
         }
@@ -772,7 +999,7 @@ public class ZainEntity extends PathfinderMob {
     }
 
     /**
-     * Transfers REAL items from Zain's backpack to the player's inventory.
+     * Physically drops REAL items from Zain's backpack toward the owner.
      * Never conjures free items or duplicates resources.
      */
     public int giveItemToOwner(ServerPlayer player, String itemQuery, int requestedCount) {
@@ -791,11 +1018,7 @@ public class ZainEntity extends PathfinderMob {
             int take = Math.min(want - transferred, slot.getCount());
             ItemStack toGive = slot.split(take);
             if (slot.isEmpty()) backpack.setItem(i, ItemStack.EMPTY);
-            boolean added = player.getInventory().add(toGive);
-            if (!added && !toGive.isEmpty()) {
-                ItemEntity dropped = new ItemEntity(this.level(), player.getX(), player.getY() + 0.5, player.getZ(), toGive);
-                this.level().addFreshEntity(dropped);
-            }
+            tossStackToOwner(player, toGive);
             transferred += take;
         }
 
@@ -813,24 +1036,24 @@ public class ZainEntity extends PathfinderMob {
                 int remaining = want - transferred;
                 if (!requestFetchFromChest(player, query, remaining)) {
                     sendLocalizedToOwner(
-                        "Mere paas sirf " + transferred + "x " + matchedName + " tha (chests mein aur nahi mila), sab de diya!",
-                        "I only had " + transferred + "x " + matchedName + " (none left in nearby chests) and gave it all to you!",
-                        "میرے پاس صرف " + transferred + "x " + matchedName + " تھا، سب دے دیا!",
+                        "Mere paas sirf " + transferred + "x " + matchedName + " tha — sab tumhare samne drop kar diya!",
+                        "I only had " + transferred + "x " + matchedName + " (none left in nearby chests) and dropped it all for you!",
+                        "میرے پاس صرف " + transferred + "x " + matchedName + " تھا، سب تمہارے لیے گرا دیا!",
                         ZainMood.CHEERFUL
                     );
                 } else {
                     sendLocalizedToOwner(
-                        "Backpack se " + transferred + "x " + matchedName + " de diya — baaki " + remaining + " chest se la raha hoon!",
-                        "Gave you " + transferred + "x " + matchedName + " from my bag — grabbing the remaining " + remaining + " from the chest!",
+                        "Backpack se " + transferred + "x " + matchedName + " drop kar diya — baaki " + remaining + " chest se la raha hoon!",
+                        "Dropped " + transferred + "x " + matchedName + " from my bag — grabbing the remaining " + remaining + " from the chest!",
                         "بیگ سے " + transferred + "x " + matchedName + " دے دیا، باقی چیسٹ سے لا رہا ہوں!",
                         ZainMood.CHEERFUL
                     );
                 }
             } else {
                 sendLocalizedToOwner(
-                    "Ye lo dost! " + transferred + "x " + matchedName + " tumhare inventory mein transfer kar diya!",
-                    "Here you go! Transferred " + transferred + "x " + matchedName + " straight from my backpack.",
-                    "یہ لو! " + transferred + "x " + matchedName + " تمہیں دے دیا!",
+                    "Ye lo dost! " + transferred + "x " + matchedName + " tumhare samne drop kar diya!",
+                    "Here you go! Dropped " + transferred + "x " + matchedName + " right in front of you from my backpack.",
+                    "یہ لو! " + transferred + "x " + matchedName + " تمہارے لیے گرا دیا!",
                     ZainMood.CHEERFUL
                 );
             }
@@ -839,28 +1062,25 @@ public class ZainEntity extends PathfinderMob {
             if (requestFetchFromChest(player, query, want)) {
                 return 0;
             }
-            // If not in chests AND it's a gatherable survival resource, proactively start collecting it!
+            // If not in chests AND it's a gatherable survival resource, proactively start collecting & returning to drop it!
             boolean gatherable = query.contains("wood") || query.contains("log") || query.contains("lakri")
                 || query.contains("iron") || query.contains("loha") || query.contains("coal")
                 || query.contains("stone") || query.contains("cobble") || query.contains("pathar")
                 || query.contains("gold") || query.contains("diamond") || query.contains("dirt") || query.contains("sand");
             if (gatherable) {
-                String mineTarget = query.contains("wood") || query.contains("log") || query.contains("lakri") ? "wood"
-                    : query.contains("stone") || query.contains("cobble") || query.contains("pathar") ? "stone"
-                    : query.contains("iron") || query.contains("loha") ? "iron"
-                    : query.contains("coal") ? "coal"
-                    : query.contains("gold") ? "gold"
-                    : query.contains("diamond") ? "diamond"
-                    : query.contains("sand") ? "sand" : "dirt";
+                String mineTarget = resolveMineTargetFromQuery(query);
+                this.deliverToOwnerAfterMine = true;
+                this.deliverQuery = query;
+                this.deliverRequestedCount = want;
                 setResumeBuildWhenGathered(false);
                 setRequestedMineTarget(mineTarget);
                 setRequestedMineCount(want);
                 setZainState(ZainState.MINE);
-                setCurrentTask("Gathering " + want + "x " + mineTarget + " for you");
+                setCurrentTask("Gathering " + want + "x " + mineTarget + " to drop for you");
                 sendLocalizedToOwner(
-                    "Bag aur chests mein " + matchedName + " nahi tha — is liye main khud " + want + "x " + mineTarget + " collect karne ja raha hoon!",
-                    "None in my bag or nearby chests — going to physically gather " + want + "x " + mineTarget + " for you!",
-                    "بیگ اور چیسٹ میں نہیں ملا، اس لیے خود " + want + "x " + mineTarget + " جمع کرنے جا رہا ہوں!",
+                    "Bag aur chests mein " + matchedName + " nahi tha — is liye main khud " + want + "x " + mineTarget + " collect kar ke tumhare paas drop karunga!",
+                    "None in my bag or nearby chests — going to physically gather " + want + "x " + mineTarget + " and drop it for you!",
+                    "بیگ اور چیسٹ میں نہیں ملا، اس لیے خود " + want + "x " + mineTarget + " جمع کر کے لا کر گراؤں گا!",
                     ZainMood.FOCUSED
                 );
             } else {
@@ -1041,11 +1261,21 @@ public class ZainEntity extends PathfinderMob {
             data.setCompanionUuid(this.getUUID());
         }
 
-        // Slow hunger drain during activity
+        // Slow hunger & energy drain during heavy physical activity
         if (++hungerTicker >= 240) {
             hungerTicker = 0;
-            if (getFoodLevel() > 2 && (getZainState() == ZainState.MINE || getZainState() == ZainState.FIGHT || getZainState() == ZainState.BUILD)) {
+            ZainState curSt = getZainState();
+            boolean heavyWork = curSt == ZainState.MINE || curSt == ZainState.FIGHT || curSt == ZainState.BUILD;
+            if (getFoodLevel() > 2 && heavyWork) {
                 setFoodLevel(getFoodLevel() - 1);
+            }
+            if (this.level() instanceof ServerLevel slEnergy) {
+                ZainSavedData eData = ZainSavedData.get(slEnergy);
+                if (heavyWork) {
+                    eData.adjustEnergy(-2);
+                } else if (curSt == ZainState.STAY || curSt == ZainState.FOLLOW) {
+                    eData.adjustEnergy(1);
+                }
             }
             cooldowns.prune(this.level().getGameTime());
         }
@@ -1083,6 +1313,21 @@ public class ZainEntity extends PathfinderMob {
                 }
             }
             wasOwnerLowHp = lowNow;
+
+            // Complete pending real-item delivery once Zain physically walks back to the owner
+            if (deliverToOwnerAfterMine && getZainState() != ZainState.MINE && this.distanceTo(owner) <= 5.5f) {
+                completePendingDelivery(owner);
+            }
+        }
+
+        // Clear death recovery reminder once Zain revisits the recorded death site after respawn
+        if (this.tickCount % 60 == 0 && this.level() instanceof ServerLevel slRec) {
+            ZainSavedData recData = ZainSavedData.get(slRec);
+            if (recData.isRecoveryPending() && recData.getLastDeathPos() != null
+                && slRec.dimension().location().toString().equals(recData.getLastDeathDimension())
+                && this.blockPosition().distSqr(recData.getLastDeathPos()) <= 25.0) {
+                recData.clearRecoveryPending();
+            }
         }
 
         // Emote countdown & MC-style crouch-spam greeting animation
@@ -1096,6 +1341,18 @@ public class ZainEntity extends PathfinderMob {
                 this.getJumpControl().jump();
             } else if (active == ZainEmote.SNEAK_GUARD) {
                 this.setShiftKeyDown(true);
+            } else if (active == ZainEmote.SIT_REST) {
+                ServerPlayer ownerSit = getOwnerPlayer();
+                boolean needStand = (this.getTarget() != null && this.getTarget().isAlive())
+                    || (this.level() instanceof ServerLevel slSit && isOwnerCommandActive(slSit.getGameTime()))
+                    || (getZainState() == ZainState.FOLLOW && ownerSit != null && this.distanceTo(ownerSit) > 9.0f)
+                    || (getZainState() != ZainState.FOLLOW && getZainState() != ZainState.STAY);
+                if (needStand) {
+                    emoteTicksRemaining = 1;
+                } else {
+                    this.getNavigation().stop();
+                    this.setShiftKeyDown(false);
+                }
             }
             if (emoteTicksRemaining == 0) {
                 this.entityData.set(DATA_EMOTE, ZainEmote.NONE.name());
@@ -1223,9 +1480,11 @@ public class ZainEntity extends PathfinderMob {
     }
 
     private void collectNearbyItems() {
+        long nowTick = this.level().getGameTime();
         AABB box = this.getBoundingBox().inflate(2.4);
         List<ItemEntity> items = this.level().getEntitiesOfClass(ItemEntity.class, box,
-            e -> e.isAlive() && !e.hasPickUpDelay());
+            e -> e.isAlive() && !e.hasPickUpDelay()
+                && e.getPersistentData().getLong("ZainDroppedUntilTick") <= nowTick);
         for (ItemEntity itemEntity : items) {
             ItemStack st = itemEntity.getItem();
             ItemStack leftover = backpack.addItem(st.copy());
@@ -1238,19 +1497,21 @@ public class ZainEntity extends PathfinderMob {
                 playSound(SoundEvents.ITEM_PICKUP, 0.25f, 1.4f);
                 ZainInventoryManager.equipBestArmor(this);
                 ZainInventoryManager.equipBestOffhandShield(this);
-                // Celebrate rare finds like diamonds, emeralds, or ancient debris!
+                // Celebrate rare finds like diamonds, emeralds, or ancient debris with varied lines!
                 if ((st.is(Items.DIAMOND) || st.is(Items.EMERALD) || st.is(Items.ANCIENT_DEBRIS))
                     && System.currentTimeMillis() - lastRareFindMs > 15_000L) {
                     lastRareFindMs = System.currentTimeMillis();
                     setMood(ZainMood.PROUD);
-                    triggerEmote(ZainEmote.CELEBRATE);
                     addFriendship(5);
-                    sendLocalizedToOwner(
-                        "OOO!! " + st.getHoverName().getString() + " mila hai dost! Kya baat hai!",
-                        "WHOA!! We got " + st.getHoverName().getString() + "! Awesome find!",
-                        "زبردست!! " + st.getHoverName().getString() + " مل گیا!",
-                        ZainMood.PROUD
-                    );
+                    if (this.level() instanceof ServerLevel slRare) {
+                        ZainSavedData rareData = ZainSavedData.get(slRare);
+                        rareData.incrementSharedWinsCount();
+                        rareData.addMemory(MemoryEntry.Category.ADVENTURE,
+                            "Found " + st.getHoverName().getString() + " at " + this.blockPosition().toShortString());
+                        com.zainai.entity.ai.ZainLifeManager.speakRareFind(this, rareData, st.getHoverName().getString());
+                    } else {
+                        triggerEmote(ZainEmote.CELEBRATE);
+                    }
                 }
             } else if (leftover.getCount() < st.getCount()) {
                 int picked = st.getCount() - leftover.getCount();
@@ -1341,12 +1602,23 @@ public class ZainEntity extends PathfinderMob {
 
     @Override
     public boolean doHurtTarget(Entity target) {
-        float base = (float) this.getAttributeValue(Attributes.ATTACK_DAMAGE);
+        ItemStack main = this.getMainHandItem();
+        float attrDmg = (float) this.getAttributeValue(Attributes.ATTACK_DAMAGE);
+        float expectedDmg = 4.5f + ZainInventoryManager.getDirectWeaponAttackBonus(main);
+        float base = Math.max(attrDmg, expectedDmg);
         float bonus = getSkills().combatDamageBonus();
         boolean hit = target.hurt(this.damageSources().mobAttack(this), base + bonus);
-        if (hit && target instanceof Mob mob && !mob.isAlive()) {
-            awardSkillXp(SkillType.COMBAT, 18, "defeated " + mob.getType().getDescription().getString());
-            addFriendship(3);
+        if (hit) {
+            if (!main.isEmpty() && main.isDamageableItem() && this.level() instanceof ServerLevel) {
+                main.hurtAndBreak(1, this, e -> e.broadcastBreakEvent(InteractionHand.MAIN_HAND));
+            }
+            if (target instanceof Mob mob && !mob.isAlive()) {
+                awardSkillXp(SkillType.COMBAT, 18, "defeated " + mob.getType().getDescription().getString());
+                addFriendship(3);
+                if (this.level() instanceof ServerLevel slWin && mob instanceof Enemy) {
+                    ZainSavedData.get(slWin).incrementSharedWinsCount();
+                }
+            }
         }
         return hit;
     }
@@ -1393,28 +1665,32 @@ public class ZainEntity extends PathfinderMob {
         if (this.level() instanceof ServerLevel sl) {
             releaseForcedChunkTicket(sl);
             ZainSavedData data = ZainSavedData.get(sl);
-            if (ZainConfig.COMMON.keepInventoryOnDeath.get()) {
+            boolean keep = ZainConfig.COMMON.keepInventoryOnDeath.get();
+            if (keep) {
                 data.setSavedBackpack(captureInventorySnapshot());
             } else {
                 data.clearSavedBackpack();
             }
+            data.recordDeath(this.blockPosition(), sl.dimension().location().toString(), !keep);
             int delaySecs = ZainConfig.COMMON.respawnDelaySeconds.get();
             if (ZainConfig.COMMON.autoRespawnOnDeath.get()) {
                 data.scheduleRespawn(sl.getServer().overworld().getGameTime() + (delaySecs * 20L));
             } else {
                 data.setCompanionUuid(null);
             }
+            BlockPos deathPos = this.blockPosition();
+            String dimLabel = formatDimensionName(sl.dimension().location().toString());
             data.addMemory(MemoryEntry.Category.ADVENTURE,
-                "Fell in battle to " + source.getMsgId() + " — memories & progression preserved.");
-            boolean keep = ZainConfig.COMMON.keepInventoryOnDeath.get();
+                "Fell in battle to " + source.getMsgId() + " at " + deathPos.toShortString() + " (" + dimLabel + ") — memories & progression preserved.");
+            data.recordMistake("Fell to " + source.getMsgId() + " near " + deathPos.toShortString() + " — bring better armor/food next time.");
             sendLocalizedToOwner(
-                "Ouch, main haar gaya (" + source.getMsgId() + ")! "
-                    + (keep ? "Mera saman safe hai." : "Mera saman wahin gir gaya — utha lena!")
+                "Ouch, main haar gaya (" + source.getMsgId() + ") @ " + deathPos.toShortString() + " [" + dimLabel + "]! "
+                    + (keep ? "Mera saman safe hai." : "Mera saman wahin gir gaya — /zain recovery se coords dekho!")
                     + (ZainConfig.COMMON.autoRespawnOnDeath.get() ? " " + delaySecs + "s me respawn ho jaunga!" : ""),
-                "Ouch, I fell to " + source.getMsgId() + "! "
-                    + (keep ? "My gear is safely backed up." : "My gear dropped where I fell!")
+                "Ouch, I fell to " + source.getMsgId() + " at " + deathPos.toShortString() + " [" + dimLabel + "]! "
+                    + (keep ? "My gear is safely backed up." : "My gear dropped there — check /zain recovery for coords!")
                     + (ZainConfig.COMMON.autoRespawnOnDeath.get() ? " Respawning in " + delaySecs + "s." : ""),
-                "اوچ، میں ہار گیا! " + (ZainConfig.COMMON.autoRespawnOnDeath.get() ? delaySecs + " سیکنڈ میں واپس آ جاؤں گا۔" : ""),
+                "اوچ، میں ہار گیا @ " + deathPos.toShortString() + "! " + (ZainConfig.COMMON.autoRespawnOnDeath.get() ? delaySecs + " سیکنڈ میں واپس آ جاؤں گا۔" : ""),
                 ZainMood.WORRIED
             );
         }
@@ -1433,6 +1709,9 @@ public class ZainEntity extends PathfinderMob {
         tag.putString("CraftItem", requestedCraftItem);
         tag.putBoolean("ResumeBuild", resumeBuildWhenGathered);
         tag.putBoolean("AutonomousTask", autonomousTaskActive);
+        tag.putBoolean("DeliverAfterMine", deliverToOwnerAfterMine);
+        tag.putString("DeliverQuery", deliverQuery == null ? "" : deliverQuery);
+        tag.putInt("DeliverCount", deliverRequestedCount);
         if (pendingChestMode != null && !pendingChestMode.isEmpty()) {
             tag.putString("PendingChestMode", pendingChestMode);
             tag.putString("PendingChestQuery", pendingChestQuery == null ? "" : pendingChestQuery);
@@ -1465,6 +1744,9 @@ public class ZainEntity extends PathfinderMob {
         if (tag.contains("CraftItem")) requestedCraftItem = tag.getString("CraftItem");
         resumeBuildWhenGathered = tag.getBoolean("ResumeBuild");
         autonomousTaskActive = tag.getBoolean("AutonomousTask");
+        deliverToOwnerAfterMine = tag.getBoolean("DeliverAfterMine");
+        deliverQuery = tag.getString("DeliverQuery");
+        deliverRequestedCount = Math.max(0, tag.getInt("DeliverCount"));
         pendingChestMode = tag.getString("PendingChestMode");
         pendingChestQuery = tag.getString("PendingChestQuery");
         pendingChestCount = Math.max(0, tag.getInt("PendingChestCount"));

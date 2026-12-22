@@ -8,10 +8,13 @@ import com.zainai.ZainAiMod;
 import com.zainai.building.BuildPlan;
 import com.zainai.data.ZainPersonality;
 import com.zainai.data.ZainSavedData;
+import com.zainai.entity.ZainBehaviourMode;
 import com.zainai.entity.ZainEntity;
 import com.zainai.entity.ZainMood;
 import com.zainai.entity.ZainState;
+import com.zainai.entity.ai.ZainCampaignManager;
 import com.zainai.entity.ai.ZainInventoryManager;
+import com.zainai.entity.ai.ZainProgressionHelper;
 import com.zainai.network.C2SZainChatPacket;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -142,6 +145,25 @@ public final class ZainCommands {
                         ServerPlayer player = ctx.getSource().getPlayerOrException();
                         ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
                         if (zain != null) zain.giveItemToOwner(player, StringArgumentType.getString(ctx, "item"), 4);
+                        return 1;
+                    })
+                    .then(Commands.argument("count", IntegerArgumentType.integer(1, 64))
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                            if (zain != null) {
+                                zain.giveItemToOwner(player,
+                                    StringArgumentType.getString(ctx, "item"),
+                                    IntegerArgumentType.getInteger(ctx, "count"));
+                            }
+                            return 1;
+                        }))))
+            .then(Commands.literal("drop")
+                .then(Commands.argument("item", StringArgumentType.word())
+                    .executes(ctx -> {
+                        ServerPlayer player = ctx.getSource().getPlayerOrException();
+                        ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                        if (zain != null) zain.giveItemToOwner(player, StringArgumentType.getString(ctx, "item"), 1);
                         return 1;
                     })
                     .then(Commands.argument("count", IntegerArgumentType.integer(1, 64))
@@ -325,15 +347,173 @@ public final class ZainCommands {
             }))
             .then(Commands.literal("config").executes(ctx -> {
                 String msg = String.format(
-                    "StrictBuild:%s | Table3x3:%s | ChunkLoad:%s | KeepInvDeath:%s | AutoJoin:%s | AutoRespawn:%s",
+                    "StrictBuild:%s | Table3x3:%s | ChunkLoad:%s | KeepInvDeath:%s | AutoJoin:%s | AutoRespawn:%s | SmallBridges:%s(max %d) | BossPerm:%s | Day1000Report:%s",
                     com.zainai.config.ZainConfig.COMMON.strictSurvivalBuilding.get(),
                     com.zainai.config.ZainConfig.COMMON.requireCraftingTableFor3x3.get(),
                     com.zainai.config.ZainConfig.COMMON.keepZainChunkLoaded.get(),
                     com.zainai.config.ZainConfig.COMMON.keepInventoryOnDeath.get(),
                     com.zainai.config.ZainConfig.COMMON.autoJoinOnWorldLoad.get(),
-                    com.zainai.config.ZainConfig.COMMON.autoRespawnOnDeath.get()
+                    com.zainai.config.ZainConfig.COMMON.autoRespawnOnDeath.get(),
+                    com.zainai.config.ZainConfig.COMMON.autonomousSmallBridges.get(),
+                    com.zainai.config.ZainConfig.COMMON.maxAutonomousBridgeLength.get(),
+                    com.zainai.config.ZainConfig.COMMON.requirePermissionForBosses.get(),
+                    com.zainai.config.ZainConfig.COMMON.enableDay1000Report.get()
                 );
                 ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                return 1;
+            }))
+            .then(Commands.literal("mode")
+                .then(Commands.argument("behaviour", StringArgumentType.word()).executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                    ZainBehaviourMode mode = ZainBehaviourMode.fromString(StringArgumentType.getString(ctx, "behaviour"));
+                    if (zain != null) zain.setBehaviourMode(mode);
+                    ctx.getSource().sendSuccess(() -> Component.literal("Zain behaviour mode: " + mode.getLabel() + " — " + mode.getDescription()), false);
+                    return 1;
+                })))
+            .then(Commands.literal("campaign").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                String msg = ZainCampaignManager.buildCampaignStatus(zain, player.serverLevel(), data);
+                ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                return 1;
+            }))
+            .then(Commands.literal("report").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                String msg = ZainCampaignManager.buildDay1000Report(zain, player.serverLevel(), data);
+                ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                return 1;
+            }))
+            .then(Commands.literal("boss")
+                .then(Commands.argument("name", StringArgumentType.word()).executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                    ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                    String name = StringArgumentType.getString(ctx, "name");
+                    if (zain == null) return 0;
+                    ZainCampaignManager.BossReadiness br = ZainCampaignManager.checkBossReadiness(zain, name);
+                    if (com.zainai.config.ZainConfig.COMMON.requirePermissionForBosses.get() && br.ready()) {
+                        ZainProgressionHelper.requestPermission(
+                            zain, data, "boss:" + br.bossId(), br.bossId() + " boss fight",
+                            br.summary() + " — fight start karoon?",
+                            br.summary() + " — ready to start the fight?",
+                            br.summary()
+                        );
+                    }
+                    ctx.getSource().sendSuccess(() -> Component.literal(br.summary()), false);
+                    return 1;
+                })))
+            .then(Commands.literal("deliver")
+                .then(Commands.argument("item", StringArgumentType.word())
+                    .then(Commands.argument("count", IntegerArgumentType.integer(1, 64)).executes(ctx -> {
+                        ServerPlayer player = ctx.getSource().getPlayerOrException();
+                        ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                        String item = StringArgumentType.getString(ctx, "item");
+                        int count = IntegerArgumentType.getInteger(ctx, "count");
+                        if (zain != null) zain.requestCollectAndDeliver(player, item, count);
+                        return 1;
+                    }))))
+            .then(Commands.literal("recovery")
+                .executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    String msg = ZainProgressionHelper.getRecoverySummary(ZainSavedData.get(player.serverLevel()));
+                    ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                    return 1;
+                })
+                .then(Commands.literal("clear").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainSavedData.get(player.serverLevel()).clearRecoveryPending();
+                    ctx.getSource().sendSuccess(() -> Component.literal("Cleared pending death recovery reminder."), false);
+                    return 1;
+                })))
+            .then(Commands.literal("approve").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                if (zain != null && ZainProgressionHelper.approvePending(zain, player, data)) {
+                    ctx.getSource().sendSuccess(() -> Component.literal("Permission approved."), false);
+                    return 1;
+                }
+                ctx.getSource().sendFailure(Component.literal("No pending permission request."));
+                return 0;
+            }))
+            .then(Commands.literal("deny").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                if (zain != null && ZainProgressionHelper.denyPending(zain, data)) {
+                    ctx.getSource().sendSuccess(() -> Component.literal("Permission denied/cancelled."), false);
+                    return 1;
+                }
+                ctx.getSource().sendFailure(Component.literal("No pending permission request."));
+                return 0;
+            }))
+            .then(Commands.literal("pause").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                if (zain != null) zain.pauseActiveTask();
+                ctx.getSource().sendSuccess(() -> Component.literal("Zain paused active task."), false);
+                return 1;
+            }))
+            .then(Commands.literal("life").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                if (zain == null) return 0;
+                com.zainai.entity.ai.ZainLifeManager.refreshPersonalAmbitions(zain, player.serverLevel(), data);
+                String msg = com.zainai.entity.ai.ZainLifeManager.buildLifeStatusSummary(zain, player.serverLevel(), data);
+                ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                return 1;
+            }))
+            .then(Commands.literal("diary").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                String msg = com.zainai.entity.ai.ZainLifeManager.buildDiarySummary(data);
+                ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                return 1;
+            }))
+            .then(Commands.literal("promise")
+                .then(Commands.literal("done")
+                    .then(Commands.argument("keyword", StringArgumentType.greedyString()).executes(ctx -> {
+                        ServerPlayer player = ctx.getSource().getPlayerOrException();
+                        ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                        String kw = StringArgumentType.getString(ctx, "keyword");
+                        int before = data.getPromises().size();
+                        data.completePromise(kw);
+                        int removed = before - data.getPromises().size();
+                        if (removed > 0) {
+                            ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                            if (zain != null) {
+                                zain.addFriendship(5);
+                                zain.setMood(ZainMood.PROUD);
+                                zain.triggerEmote(com.zainai.entity.ZainEmote.CELEBRATE);
+                            }
+                            ctx.getSource().sendSuccess(() -> Component.literal("Completed " + removed + " promise(s) matching: " + kw), false);
+                            return 1;
+                        }
+                        ctx.getSource().sendFailure(Component.literal("No promise matched: " + kw));
+                        return 0;
+                    })))
+                .then(Commands.argument("text", StringArgumentType.greedyString()).executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                    String text = StringArgumentType.getString(ctx, "text");
+                    data.addPromise(text);
+                    ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                    if (zain != null) {
+                        zain.addFriendship(2);
+                        zain.triggerEmote(com.zainai.entity.ZainEmote.NOD);
+                    }
+                    ctx.getSource().sendSuccess(() -> Component.literal("Zain remembered promise: " + text), false);
+                    return 1;
+                })))
+            .then(Commands.literal("help").executes(ctx -> {
+                ctx.getSource().sendSuccess(() -> Component.literal(
+                    "Zain commands: /zain summon|recall|follow|stay|explore|farm|mine <target>|collect <res> <n>|give <item> [n]|drop <item> [n]|fetch <item> [n]|store|equip|build <type>|plan approve|cancel|attack [mob]|protect|sethome|home|homes|chests|inv|mode <behaviour>|auto <bool>|life|diary|promise <text>|promise done <kw>|goals|economy|routine|team|campaign|report|boss <name>|recovery|approve|deny|pause|status|config"
+                ), false);
                 return 1;
             }))
             .then(Commands.literal("status").executes(ctx -> {

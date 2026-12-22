@@ -2,27 +2,36 @@ package com.zainai.entity.ai;
 
 import com.zainai.data.MemoryEntry;
 import com.zainai.data.ZainSavedData;
+import com.zainai.entity.ZainEmote;
 import com.zainai.entity.ZainEntity;
 import com.zainai.entity.ZainMood;
 import com.zainai.entity.ZainState;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.npc.Villager;
 
+import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.List;
 
 /**
- * Real-Life Behaviour & Daily Routine Goal:
- * - Maintains realistic daily routines (morning gather/check, midday work, dusk light/prep, night guard).
- * - Reacts naturally to weather, nightfall, sunrise, and friendship milestones.
- * - Occasionally initiates natural conversations and drops thoughtful gifts.
- * - Keeps Zain productive in Autonomous mode instead of standing still unnecessarily.
+ * Living Daily Routine & Player-Like Behaviour Goal:
+ * - Adapts naturally to Morning, Afternoon, Evening, and Night without rigid scripting.
+ * - Notices new biomes, scenic spots, weather changes, villagers, campfires, and friendship milestones.
+ * - Relaxes beside lit campfires at night or when tired (SIT_REST + real energy recovery).
+ * - Performs natural idle player-like animations (thinking, glancing around, gentle pacing) when safe.
+ * - Uses ZainLifeManager for varied, non-repeating bilingual dialogue and never interrupts urgent commands.
  */
 public class ZainDailyRoutineGoal extends Goal {
     private final ZainEntity zain;
     private int checkTicker = 0;
     private boolean lastRaining = false;
+    private boolean lastThundering = false;
     private boolean lastDay = true;
+    private boolean wasLowHpInFight = false;
 
     public ZainDailyRoutineGoal(ZainEntity zain) {
         this.zain = zain;
@@ -36,57 +45,174 @@ public class ZainDailyRoutineGoal extends Goal {
 
     @Override
     public void tick() {
-        if (++checkTicker < 100) return; // Runs every 5 seconds — ultra light for low-end PCs
+        if (++checkTicker < 100) return; // Runs every 5 seconds — gentle for low-end PCs
         checkTicker = 0;
         if (!(zain.level() instanceof ServerLevel sl)) return;
 
         ZainSavedData data = ZainSavedData.get(sl);
         ServerPlayer owner = zain.getOwnerPlayer();
-        long dayTime = sl.getDayTime() % 24000L;
+        long gameTime = sl.getGameTime();
         long currentDay = sl.getDayTime() / 24000L;
         boolean isDay = sl.isDay();
         boolean isRaining = sl.isRaining();
+        boolean isThundering = sl.isThundering();
 
-        // 1. Weather reaction
-        if (isRaining && !lastRaining) {
-            zain.setMood(ZainMood.CAUTIOUS);
-            if (sl.isThundering()) {
-                maybeInitiateChat(data, owner,
-                    "Toofan aa raha hai! Qareeb rehna ya shelter bana lein!",
-                    "Thunderstorm incoming! Stay close or let's build a roof!",
-                    "طوفان آ رہا ہے، قریب رہنا!",
-                    ZainMood.CAUTIOUS);
-            } else {
-                maybeInitiateChat(data, owner,
-                    "Baarish shuru ho gayi — shelter banana hai?",
-                    "Rain started — feels cozy! Need a shelter?",
-                    "بارش شروع ہو گئی، شیلٹر بنائیں؟",
-                    ZainMood.CAUTIOUS);
+        // Keep Zain's personal ambitions aligned with real world progression
+        ZainLifeManager.refreshPersonalAmbitions(zain, sl, data);
+
+        // Respect urgent danger / active combat first
+        boolean inCombat = zain.getTarget() != null && zain.getTarget().isAlive();
+        if (inCombat) {
+            if (zain.getHealth() < zain.getMaxHealth() * 0.45f) {
+                wasLowHpInFight = true;
+            }
+            return;
+        }
+        if (wasLowHpInFight) {
+            wasLowHpInFight = false;
+            if (zain.getHealth() >= zain.getMaxHealth() * 0.30f
+                && System.currentTimeMillis() - data.getLastCloseFightMs() > 60_000L) {
+                data.setLastCloseFightMs(System.currentTimeMillis());
+                data.recordMistake("Close fight — prepare better armor, shield, and food before risky battles.");
+                data.adjustEnergy(-10);
+                ZainLifeManager.speakCloseFight(zain, data);
+            }
+        }
+
+        // Skip chat/idle distractions if player issued an active direct command
+        boolean ownerCmdActive = zain.isOwnerCommandActive(gameTime);
+
+        // 1. Weather transition reactions (varied non-repeating dialogue)
+        if ((isRaining && !lastRaining) || (isThundering && !lastThundering)) {
+            zain.setMood(isThundering ? ZainMood.WORRIED : ZainMood.CAUTIOUS);
+            if (!ownerCmdActive && canSpeakSpontaneous(data, 75_000L)) {
+                markSpontaneousSpoken(data);
+                ZainLifeManager.speakWeather(zain, data, isThundering);
             }
         }
         lastRaining = isRaining;
+        lastThundering = isThundering;
 
-        // 2. Day/Night cycle reaction & daily goal assignment
+        // 2. Day / Night transitions + energy refresh at sunrise
         if (isDay && !lastDay) {
+            data.incrementNightsSurvivedTogether();
+            data.adjustEnergy(35);
             zain.setMood(ZainMood.CHEERFUL);
-            data.addPersonalGoal("Check nearby resources & crops");
-            maybeInitiateChat(data, owner,
-                "Good morning! Raat guzar gayi — aaj kya plan hai?",
-                "Good morning! We survived another night! What's our plan today?",
-                "صبح بخیر! آج کیا پلان ہے؟",
-                ZainMood.CHEERFUL);
+            zain.addFriendship(2);
+            ZainLifeManager.checkFriendshipMilestone(zain, data, owner);
         } else if (!isDay && lastDay) {
             zain.setMood(ZainMood.CAUTIOUS);
-            data.addPersonalGoal("Watch over player through the night");
-            maybeInitiateChat(data, owner,
-                "Shaam ho gayi — mobs aane wale hain, main nazar rakhunga!",
-                "Sun's going down — mobs will spawn soon. I'll keep watch!",
-                "شام ہو گئی، میں نظر رکھوں گا!",
-                ZainMood.CAUTIOUS);
         }
         lastDay = isDay;
 
-        // 3. Occasional friendship gift (at most once per Minecraft day)
+        // 3. Natural Morning / Afternoon / Evening / Night phase greeting (at most once per real phase per day)
+        ZainLifeManager.DayPhase phase = ZainLifeManager.getDayPhase(sl);
+        String phaseKey = currentDay + ":" + phase.name();
+        if (!phaseKey.equals(data.getLastDailyPhaseSpoken()) && owner != null && !ownerCmdActive) {
+            data.setLastDailyPhaseSpoken(phaseKey);
+            if (canSpeakSpontaneous(data, 50_000L)) {
+                markSpontaneousSpoken(data);
+                ZainLifeManager.speakDailyPhase(zain, data, phase);
+            }
+        }
+
+        // 4. Biome & scenic location discovery (permanent memory + excitement once per new biome)
+        ZainLifeManager.WorldSnapshot snap = ZainLifeManager.captureWorldSnapshot(zain, sl, data);
+        if (!"unknown".equals(snap.biomeId()) && data.recordVisitedBiome(snap.biomeId())) {
+            data.addMemory(MemoryEntry.Category.LANDMARK, "Explored " + snap.biomeLabel() + " biome on Day " + snap.worldDay());
+            zain.addFriendship(3);
+            if (owner != null && !ownerCmdActive && data.getVisitedBiomes().size() > 1 && canSpeakSpontaneous(data, 60_000L)) {
+                markSpontaneousSpoken(data);
+                zain.setMood(ZainMood.CURIOUS);
+                zain.triggerEmote(ZainEmote.WAVE);
+                zain.sendLocalizedToOwner(
+                    "Wah! Hum pehli dafa " + snap.biomeLabel() + " mein aaye hain — dekhte hain yahan kya milta hai!",
+                    "Whoa! First time seeing a " + snap.biomeLabel() + " biome — let's check what's around!",
+                    "واہ! ہم پہلی بار " + snap.biomeLabel() + " میں آئے ہیں!",
+                    ZainMood.CURIOUS
+                );
+            }
+        }
+        String scenicKey = ZainLifeManager.detectScenicSpotName(sl, zain.blockPosition(), snap.biomeId());
+        if (scenicKey != null && data.recordFavouriteLocation(scenicKey, zain.blockPosition())) {
+            String pretty = scenicKey.replace('_', ' ');
+            data.addMemory(MemoryEntry.Category.LANDMARK, "Found a favourite " + pretty + " near " + zain.blockPosition().toShortString());
+            if (owner != null && !ownerCmdActive && canSpeakSpontaneous(data, 60_000L)) {
+                markSpontaneousSpoken(data);
+                zain.sendLocalizedToOwner(
+                    "Ye " + pretty + " bohat khoobsurat hai! Maine favorite spot mein save kar liya.",
+                    "Look at this " + pretty + "! Saving it to my favourite spots.",
+                    "یہ جگہ بہت خوبصورت ہے! میں نے پسندیدہ مقامات میں محفوظ کر لی۔",
+                    ZainMood.CURIOUS
+                );
+            }
+        }
+
+        // 5. Villager social greeting (walk-free gentle wave + nod when passing villagers)
+        if (!ownerCmdActive && zain.getZainState() == ZainState.FOLLOW && snap.nearbyVillagers() > 0
+            && System.currentTimeMillis() - data.getLastVillagerGreetMs() > 180_000L) {
+            List<Villager> villagers = sl.getEntitiesOfClass(
+                Villager.class, zain.getBoundingBox().inflate(7.0), Villager::isAlive);
+            if (!villagers.isEmpty()) {
+                villagers.sort(Comparator.comparingDouble(zain::distanceToSqr));
+                Villager nearest = villagers.get(0);
+                zain.getLookControl().setLookAt(nearest, 30.0F, 30.0F);
+                if (zain.getEmoteTicks() == 0) zain.triggerEmote(ZainEmote.WAVE);
+                data.setLastVillagerGreetMs(System.currentTimeMillis());
+                if (owner != null && canSpeakSpontaneous(data, 60_000L)) {
+                    markSpontaneousSpoken(data);
+                    zain.sendLocalizedToOwner(
+                        "Oye villager mila! Good trades mil sakte hain — emerald jama rakhein.",
+                        "Spotted a villager! Might be worth checking their trades when we have emeralds.",
+                        "دیہاتی مل گیا! ایمیرلڈ ہوں تو ٹریڈنگ چیک کرتے ہیں۔",
+                        ZainMood.CURIOUS
+                    );
+                }
+            }
+        }
+
+        // 6. Cozy campfire rest when safe & idle at night/evening or low energy
+        boolean calmState = zain.getZainState() == ZainState.FOLLOW || zain.getZainState() == ZainState.STAY;
+        if (calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive()
+            && (phase == ZainLifeManager.DayPhase.NIGHT || phase == ZainLifeManager.DayPhase.EVENING || data.getEnergy() < 55)) {
+            BlockPos fire = ZainLifeManager.findNearbyCampfire(sl, zain.blockPosition(), 9);
+            if (fire != null) {
+                double distSq = zain.blockPosition().distSqr(fire);
+                if (distSq > 9.0 && zain.getZainState() == ZainState.FOLLOW && !ownerCmdActive) {
+                    zain.getNavigation().moveTo(fire.getX() + 1.5, fire.getY(), fire.getZ() + 0.5, 0.92D);
+                } else if (distSq <= 16.0) {
+                    zain.getLookControl().setLookAt(fire.getX() + 0.5, fire.getY() + 0.5, fire.getZ() + 0.5);
+                    if (zain.getEmoteTicks() == 0) {
+                        zain.triggerEmote(ZainEmote.SIT_REST, 100);
+                    }
+                    data.adjustEnergy(8);
+                    if (zain.getHealth() < zain.getMaxHealth()) zain.heal(1.0f);
+                    sl.sendParticles(ParticleTypes.HEART, zain.getX(), zain.getY() + 1.25, zain.getZ(), 1, 0.2, 0.2, 0.2, 0.01);
+                    if (owner != null && System.currentTimeMillis() - data.getLastCampfireRestMs() > 240_000L
+                        && canSpeakSpontaneous(data, 60_000L)) {
+                        data.setLastCampfireRestMs(System.currentTimeMillis());
+                        markSpontaneousSpoken(data);
+                        ZainLifeManager.speakCampfireRest(zain, data);
+                    }
+                }
+            }
+        }
+
+        // 7. Gentle idle player-like life (thinking, looking at base objects, sharing occasional opinion)
+        if (calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive() && !ownerCmdActive) {
+            if (zain.getNavigation().isDone() && zain.getEmoteTicks() == 0 && zain.getRandom().nextInt(3) == 0) {
+                zain.triggerEmote(ZainEmote.THINK, 50);
+            }
+            if (owner != null && zain.distanceTo(owner) < 12.0f
+                && System.currentTimeMillis() - data.getLastIdleThoughtMs() > 210_000L
+                && canSpeakSpontaneous(data, 90_000L)) {
+                data.setLastIdleThoughtMs(System.currentTimeMillis());
+                markSpontaneousSpoken(data);
+                ZainLifeManager.speakIdleThought(zain, data);
+            }
+        }
+
+        // 8. Occasional real-item friendship gift (at most once per Minecraft day, never free items)
         if (owner != null && data.getFriendship() >= 180 && data.getLastGiftDay() < currentDay && zain.distanceTo(owner) < 6.0f) {
             if (zain.getRandom().nextInt(6) == 0) {
                 data.setLastGiftDay(currentDay);
@@ -95,27 +221,20 @@ public class ZainDailyRoutineGoal extends Goal {
             }
         }
 
-        // 4. Dusk warning & ambient situational mood (autonomous task dispatch lives in ZainAutonomousBrainGoal)
-        if (owner != null && zain.getZainState() == ZainState.FOLLOW && zain.distanceTo(owner) < 12.0f) {
-            if (dayTime >= 11500 && dayTime <= 12500) {
-                int torches = ZainResourcePlanner.countTorches(zain.getBackpack());
-                int wood = ZainResourcePlanner.countAllWoodValue(zain.getBackpack());
-                if (torches < 4 || wood < 8) {
-                    maybeInitiateChat(data, owner,
-                        "Andhera hone wala hai dost! Main resources aur torches check kar raha hoon — tum safe rehna!",
-                        "Night is coming soon! I'm checking torches and supplies — stay safe!",
-                        "رات ہونے والی ہے! میں سامان اور مشعلیں دیکھ رہا ہوں!",
-                        ZainMood.CAUTIOUS);
-                }
-            }
+        // 9. Friendship milestone check
+        ZainLifeManager.checkFriendshipMilestone(zain, data, owner);
+
+        // 10. Passive rest recovery when calm/idle (no enemies nearby)
+        if (snap.nearbyHostiles() == 0 && calmState && !zain.isAutonomousTaskActive()) {
+            data.adjustEnergy(2);
         }
     }
 
-    private void maybeInitiateChat(ZainSavedData data, ServerPlayer owner, String romanUrdu, String en, String ur, ZainMood mood) {
-        if (owner == null) return;
-        long now = System.currentTimeMillis();
-        if (now - data.getLastSpontaneousChatMs() < 90_000L) return; // At most once per 90s
-        data.setLastSpontaneousChatMs(now);
-        zain.sendLocalizedToOwner(romanUrdu, en, ur, mood);
+    private boolean canSpeakSpontaneous(ZainSavedData data, long cooldownMs) {
+        return System.currentTimeMillis() - data.getLastSpontaneousChatMs() >= cooldownMs;
+    }
+
+    private void markSpontaneousSpoken(ZainSavedData data) {
+        data.setLastSpontaneousChatMs(System.currentTimeMillis());
     }
 }

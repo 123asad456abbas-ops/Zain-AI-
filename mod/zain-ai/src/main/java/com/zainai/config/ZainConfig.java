@@ -60,6 +60,12 @@ public final class ZainConfig {
         public final ForgeConfigSpec.IntValue askOwnerHelpCooldownSeconds;
         public final ForgeConfigSpec.BooleanValue requireCraftingTableFor3x3;
         public final ForgeConfigSpec.BooleanValue keepZainChunkLoaded;
+        public final ForgeConfigSpec.BooleanValue autonomousSmallBridges;
+        public final ForgeConfigSpec.IntValue maxAutonomousBridgeLength;
+        public final ForgeConfigSpec.BooleanValue requirePermissionForBosses;
+        public final ForgeConfigSpec.BooleanValue deathRecoveryReminder;
+        public final ForgeConfigSpec.BooleanValue enableDay1000Report;
+        public final ForgeConfigSpec.IntValue proactiveChatCooldownSeconds;
 
         Common(ForgeConfigSpec.Builder builder) {
             builder.push("gemini");
@@ -168,6 +174,24 @@ public final class ZainConfig {
             keepZainChunkLoaded = builder
                 .comment("If true, keeps Zain's current chunk loaded via Forge chunk tickets when far from the owner (OFF by default for low-end PCs).")
                 .define("keepZainChunkLoaded", false);
+            autonomousSmallBridges = builder
+                .comment("If true, Zain may place real backpack blocks for small survival bridges across gaps/rivers without asking each time.")
+                .define("autonomousSmallBridges", true);
+            maxAutonomousBridgeLength = builder
+                .comment("Maximum gap span (in blocks) for autonomous small survival bridges; larger bridges ask permission.")
+                .defineInRange("maxAutonomousBridgeLength", 6, 2, 16);
+            requirePermissionForBosses = builder
+                .comment("If true, Zain always asks owner permission before starting major boss fights (Ender Dragon, Wither).")
+                .define("requirePermissionForBosses", true);
+            deathRecoveryReminder = builder
+                .comment("If true, records exact death coordinates and reminds you on respawn if items dropped.")
+                .define("deathRecoveryReminder", true);
+            enableDay1000Report = builder
+                .comment("If true, automatically sends a survival summary report once the world reaches Day 1000.")
+                .define("enableDay1000Report", true);
+            proactiveChatCooldownSeconds = builder
+                .comment("Minimum seconds between Zain's natural proactive survival commentary messages.")
+                .defineInRange("proactiveChatCooldownSeconds", 120, 30, 600);
             builder.pop();
         }
     }

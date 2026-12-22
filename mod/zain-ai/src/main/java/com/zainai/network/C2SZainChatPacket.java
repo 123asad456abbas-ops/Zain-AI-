@@ -89,11 +89,16 @@ public final class C2SZainChatPacket {
             return;
         }
 
+        // Capture casual shared plans or promises mentioned in chat
+        com.zainai.entity.ai.ZainLifeManager.tryCapturePromiseFromChat(data, message);
+
         // Build live context system instruction + recent chat turns
         String pendingBuild = data.getActiveBuildPlan() != null
             ? data.getActiveBuildPlan().toSummaryLine() : "";
-        String brainKnowledge = com.zainai.entity.ai.ZainResourcePlanner.buildStatusSummary(zain)
+        String brainKnowledge = com.zainai.entity.ai.ZainCampaignManager.buildCampaignStatus(zain, player.serverLevel(), data)
+            + " | " + com.zainai.entity.ai.ZainResourcePlanner.buildStatusSummary(zain)
             + " | " + data.toBrainKnowledgeSummary();
+        String lifeContext = com.zainai.entity.ai.ZainLifeManager.buildAiLifeContext(zain, player.serverLevel(), data);
         String systemPrompt = ZainPersonality.buildSystemInstruction(
             player.getGameProfile().getName(),
             data.getLanguagePreference(),
@@ -108,7 +113,8 @@ public final class C2SZainChatPacket {
             data.getMemories(),
             ZainInventoryManager.summarizeInventory(zain.getBackpack()),
             pendingBuild,
-            brainKnowledge
+            brainKnowledge,
+            lifeContext
         );
         String historyPrompt = buildPromptWithHistory(player.getUUID(), message);
 
@@ -121,6 +127,7 @@ public final class C2SZainChatPacket {
             // For GIVE/ATTACK/HOME/PROTECT ZainEntity already sends exact factual feedback!
             if (immediateIntent.parameter() == null
                 || (!immediateIntent.parameter().startsWith("GIVE:")
+                    && !immediateIntent.parameter().startsWith("DELIVER:")
                     && !immediateIntent.parameter().startsWith("FETCH_CHEST:")
                     && !"DEPOSIT_CHEST".equals(immediateIntent.parameter())
                     && !"EQUIP_GEAR".equals(immediateIntent.parameter())
@@ -171,6 +178,11 @@ public final class C2SZainChatPacket {
         return "OPEN_BACKPACK".equals(p)
             || "DEPOSIT_CHEST".equals(p)
             || "EQUIP_GEAR".equals(p)
+            || "PAUSE".equals(p)
+            || "APPROVE".equals(p)
+            || "DENY".equals(p)
+            || p.startsWith("MODE:")
+            || p.startsWith("DELIVER:")
             || p.startsWith("FETCH_CHEST:")
             || p.startsWith("GIVE:")
             || p.startsWith("ATTACK:")
@@ -238,7 +250,7 @@ public final class C2SZainChatPacket {
         }
         applyIntentAction(zain, player, intent);
         String p = intent.parameter() == null ? "" : intent.parameter();
-        boolean alreadySpoke = p.startsWith("GIVE:") || p.startsWith("FETCH_CHEST:")
+        boolean alreadySpoke = p.startsWith("GIVE:") || p.startsWith("DELIVER:") || p.startsWith("FETCH_CHEST:")
             || "DEPOSIT_CHEST".equals(p) || "EQUIP_GEAR".equals(p)
             || p.startsWith("ATTACK:") || "SET_HOME".equals(p) || "GO_HOME".equals(p);
         if (!alreadySpoke) {
@@ -269,6 +281,28 @@ public final class C2SZainChatPacket {
             if (!zain.requestFetchFromChest(player, item, cnt)) {
                 zain.giveItemToOwner(player, item, cnt);
             }
+            return;
+        }
+        if (p.startsWith("DELIVER:")) {
+            String item = p.substring("DELIVER:".length()).trim();
+            zain.requestCollectAndDeliver(player, item, intent.count() > 0 ? intent.count() : 16);
+            return;
+        }
+        if (p.startsWith("MODE:")) {
+            String modeRaw = p.substring("MODE:".length()).trim();
+            zain.setBehaviourMode(com.zainai.entity.ZainBehaviourMode.fromString(modeRaw));
+            return;
+        }
+        if ("PAUSE".equals(p)) {
+            zain.pauseActiveTask();
+            return;
+        }
+        if ("APPROVE".equals(p)) {
+            com.zainai.entity.ai.ZainProgressionHelper.approvePending(zain, player, ZainSavedData.get(player.serverLevel()));
+            return;
+        }
+        if ("DENY".equals(p)) {
+            com.zainai.entity.ai.ZainProgressionHelper.denyPending(zain, ZainSavedData.get(player.serverLevel()));
             return;
         }
         if (p.startsWith("GIVE:")) {

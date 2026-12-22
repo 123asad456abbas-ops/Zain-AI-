@@ -5,6 +5,7 @@ import com.zainai.building.ProceduralHouseBuilder;
 import com.zainai.config.ZainConfig;
 import com.zainai.data.MemoryEntry;
 import com.zainai.data.ZainSavedData;
+import com.zainai.entity.ZainBehaviourMode;
 import com.zainai.entity.ZainEntity;
 import com.zainai.entity.ZainMood;
 import com.zainai.entity.ZainState;
@@ -58,14 +59,23 @@ public class ZainAutonomousBrainGoal extends Goal {
         ZainSavedData data = ZainSavedData.get(sl);
         ServerPlayer owner = zain.getOwnerPlayer();
 
-        // Priority 1: Respect direct owner commands & pending chest requests
-        if (zain.hasPendingChestTask() || zain.getForcedCombatTarget() != null) return;
+        // Priority 1: Respect direct owner commands, behaviour mode & pending chest/delivery requests
+        if (data.getBehaviourMode() == ZainBehaviourMode.COMPANION) return;
+        if (zain.hasPendingChestTask() || zain.isDeliverToOwnerAfterMine() || zain.getForcedCombatTarget() != null) return;
         if (zain.isOwnerCommandActive(gameTime)) return;
         if (zain.getZainState() == ZainState.STAY || zain.getZainState() == ZainState.RETURN_TO_PLAYER) return;
 
         // Respect optional setting for working independently when owner is far away
         if (owner != null && !ZainConfig.COMMON.independentAwayFromOwner.get() && zain.distanceTo(owner) > 28.0f) {
             return;
+        }
+
+        // Day-1000 Legacy Report (sent once automatically on Day 1000+)
+        long worldDay = ZainCampaignManager.getWorldDay(sl);
+        if (ZainConfig.COMMON.enableDay1000Report.get() && worldDay >= 1000L && !data.isDay1000ReportSent() && owner != null) {
+            data.setDay1000ReportSent(true);
+            String report = ZainCampaignManager.buildDay1000Report(zain, sl, data);
+            zain.sendChatToOwner(report, ZainMood.PROUD, data.getLanguagePreference());
         }
 
         // Priority 2: Immediate survival & safety (let SurviveGoal / CombatGoal handle live danger)
@@ -358,6 +368,35 @@ public class ZainAutonomousBrainGoal extends Goal {
             return;
         }
 
+        // Priority 4M: Adaptive 1000-day campaign objective (never rigid; asks permission for major bosses)
+        ZainCampaignManager.CampaignObjective campObj = ZainCampaignManager.evaluateNextCampaignObjective(zain, sl, data);
+        if (campObj != null && campObj.needsApproval() && data.getPendingPermissionKey().isEmpty()
+            && owner != null && campObj.goalKey().startsWith("boss:")
+            && ZainConfig.COMMON.requirePermissionForBosses.get()) {
+            long nowMs = System.currentTimeMillis();
+            if (nowMs - data.getLastProactiveNoteMs() >= ZainConfig.COMMON.proactiveChatCooldownSeconds.get() * 1000L) {
+                data.setLastProactiveNoteMs(nowMs);
+                ZainProgressionHelper.requestPermission(
+                    zain, data, campObj.goalKey(), campObj.label(),
+                    "Dost, hamari tayyari achi hai — kya hum " + campObj.goalKey().replace("boss:", "") + " fight start karein?",
+                    "Friend, our gear looks ready — should we start the " + campObj.goalKey().replace("boss:", "") + " fight?",
+                    "دوست، کیا ہم باس فائٹ شروع کریں؟"
+                );
+                return;
+            }
+        }
+        if (campObj != null && !campObj.needsApproval() && !campObj.mineSuggestion().isEmpty()
+            && campObj.targetCount() > 0
+            && !isGoalExhausted(data, sl, "mine:" + campObj.mineSuggestion(), gameTime)
+            && data.getBehaviourMode() == ZainBehaviourMode.AUTONOMOUS) {
+            dispatchMine(data, sl, campObj.mineSuggestion(), Math.min(12, campObj.targetCount()),
+                campObj.goalKey(), "Campaign (Day " + worldDay + "): " + campObj.label(), gameTime);
+            return;
+        }
+
+        // Rate-limited natural proactive survival commentary (non-spammy)
+        maybeSendProactiveNote(data, owner, duskOrNight, woodVal, food, worldDay);
+
         // If we are genuinely stuck on an essential need (wood/food/iron) after repeated failures, ask owner once with strict cooldown
         maybeAskOwnerIfStuck(data, owner, food < 2 ? "food" : woodVal < 4 ? "wood" : null);
 
@@ -371,6 +410,38 @@ public class ZainAutonomousBrainGoal extends Goal {
             zain.setAutonomousTaskActive(true);
             zain.setZainState(ZainState.EXPLORE);
             zain.setCurrentTask("Autonomous: scouting resources & caves");
+        }
+    }
+
+    private void maybeSendProactiveNote(ZainSavedData data, ServerPlayer owner, boolean duskOrNight, int woodVal, int food, long worldDay) {
+        if (owner == null) return;
+        long now = System.currentTimeMillis();
+        long cdMs = ZainConfig.COMMON.proactiveChatCooldownSeconds.get() * 1000L;
+        if (now - data.getLastProactiveNoteMs() < cdMs) return;
+        if (duskOrNight && !data.hasHome("minecraft:overworld")) {
+            data.setLastProactiveNoteMs(now);
+            zain.sendLocalizedToOwner(
+                "Day " + worldDay + ": Raat kareeb hai aur abhi home set nahi — safe shelter banana chahiye!",
+                "Day " + worldDay + ": Night is close and we don't have a home saved — let's secure shelter!",
+                "رات قریب ہے، محفوظ شیلٹر بنانا چاہیے!",
+                ZainMood.CAUTIOUS
+            );
+        } else if (woodVal < 8) {
+            data.setLastProactiveNoteMs(now);
+            zain.sendLocalizedToOwner(
+                "Wood kam ho rahi hai — main khud trees chop karne ka plan kar raha hoon.",
+                "Running low on wood — planning to chop some trees myself.",
+                "لکڑی کم ہو رہی ہے — میں خود جمع کروں گا۔",
+                ZainMood.CURIOUS
+            );
+        } else if (food < 4) {
+            data.setLastProactiveNoteMs(now);
+            zain.sendLocalizedToOwner(
+                "Food supply kam hai dost — chalo crops ya hunting dekhte hain.",
+                "Food is getting low — I'll look for crops or food sources.",
+                "کھانا کم ہے دوست — خوراک جمع کرتے ہیں۔",
+                ZainMood.CURIOUS
+            );
         }
     }
 
@@ -421,6 +492,8 @@ public class ZainAutonomousBrainGoal extends Goal {
         long cdMs = ZainConfig.COMMON.askOwnerHelpCooldownSeconds.get() * 1000L;
         if (now - data.getLastHelpAskMs() < cdMs) return;
         data.setLastHelpAskMs(now);
+        data.recordMistake("Struggled to find " + missing + " nearby — explore a new biome or ask teammate.");
+        ZainLifeManager.speakFailureLesson(zain, data, missing);
         zain.sendLocalizedToOwner(
             "Dost maine khud " + missing + " dhoondne ki koshish ki lekin aas paas nahi mila — agar ho to thora share kar do?",
             "Hey, I tried gathering " + missing + " myself but couldn't find any around here — any chance you have a little to spare?",

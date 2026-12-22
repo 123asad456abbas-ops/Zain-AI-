@@ -1,8 +1,10 @@
 package com.zainai.event;
 
 import com.zainai.ZainAiMod;
+import com.zainai.data.ZainSavedData;
 import com.zainai.entity.ZainEntity;
 import com.zainai.entity.ZainMood;
+import com.zainai.entity.ai.ZainLifeManager;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.entity.player.PlayerSleepInBedEvent;
 import net.minecraftforge.event.entity.player.PlayerWakeUpEvent;
@@ -21,14 +23,10 @@ public final class BedSleepEvents {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
         ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
         if (zain == null || zain.distanceTo(player) > 24.0F) return;
+        ZainSavedData data = ZainSavedData.get(player.serverLevel());
         zain.setMood(ZainMood.CAUTIOUS);
         zain.setCurrentTask("Guarding while you sleep");
-        zain.sendLocalizedToOwner(
-            "So jao dost, main bahar pehra de raha hoon! Good night.",
-            "Get some rest — I'll keep watch outside! Good night.",
-            "سو جاؤ دوست، میں باہر پہرہ دے رہا ہوں!",
-            ZainMood.CAUTIOUS
-        );
+        ZainLifeManager.speakBedtime(zain, data);
     }
 
     @SubscribeEvent
@@ -37,16 +35,15 @@ public final class BedSleepEvents {
         if (event.wakeImmediately()) return;
         ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
         if (zain == null || zain.distanceTo(player) > 24.0F) return;
+        ZainSavedData data = ZainSavedData.get(player.serverLevel());
+        data.setEnergy(100);
+        data.incrementNightsSurvivedTogether();
         zain.setMood(ZainMood.CHEERFUL);
-        zain.addFriendship(2);
-        zain.heal(2.0F);
-        zain.setCurrentTask("Ready for a new day");
-        zain.sendLocalizedToOwner(
-            "Good morning! Naya din, naya adventure — aaj kya karein?",
-            "Good morning! New day, new adventure — what's our plan?",
-            "صبح بخیر! آج کیا کریں؟",
-            ZainMood.CHEERFUL
-        );
+        zain.addFriendship(3);
+        zain.heal(4.0F);
+        zain.setCurrentTask("Rested & ready for a new day");
+        ZainLifeManager.speakWakeup(zain, data);
+        ZainLifeManager.checkFriendshipMilestone(zain, data, player);
         zain.syncSnapshotToOwner();
     }
 }

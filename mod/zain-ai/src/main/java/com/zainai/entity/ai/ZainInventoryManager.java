@@ -9,6 +9,7 @@ import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.AxeItem;
@@ -164,13 +165,42 @@ public final class ZainInventoryManager {
     }
 
     public static float getMeleeWeaponScore(ItemStack st) {
+        return getCombatWeaponScore(st, null);
+    }
+
+    /**
+     * Proper Minecraft weapon role scoring:
+     * - Against a shield-blocking target: Axe wins (disables shields).
+     * - Against normal melee targets: Sword wins over Axe of equal/lower tier (faster DPS + sweeping).
+     * - Only uses Axe if no Sword exists; avoids Pickaxe/Shovel/Hoe unless no real weapon exists.
+     */
+    public static float getCombatWeaponScore(ItemStack st, LivingEntity target) {
         if (st == null || st.isEmpty()) return 0f;
-        if (st.getItem() instanceof SwordItem sword) {
-            return sword.getDamage() + 1.5f;
-        }
+        boolean targetBlocking = target != null && target.isBlocking();
         if (st.getItem() instanceof AxeItem axe) {
-            return axe.getAttackDamage();
+            return (targetBlocking ? 40.0f : 10.0f) + axe.getAttackDamage();
         }
+        if (st.getItem() instanceof SwordItem sword) {
+            return 25.0f + sword.getDamage();
+        }
+        if (st.getItem() instanceof PickaxeItem pick) {
+            return 2.0f + pick.getAttackDamage();
+        }
+        if (st.getItem() instanceof ShovelItem shovel) {
+            return 1.5f + shovel.getAttackDamage();
+        }
+        return 0f;
+    }
+
+    /**
+     * Raw attack bonus of a held tool/weapon so damage applies accurately even on the same tick it is swapped in.
+     */
+    public static float getDirectWeaponAttackBonus(ItemStack st) {
+        if (st == null || st.isEmpty()) return 0f;
+        if (st.getItem() instanceof SwordItem sword) return sword.getDamage() + 1.0f;
+        if (st.getItem() instanceof AxeItem axe) return axe.getAttackDamage() + 1.0f;
+        if (st.getItem() instanceof PickaxeItem pick) return pick.getAttackDamage() + 1.0f;
+        if (st.getItem() instanceof ShovelItem shovel) return shovel.getAttackDamage() + 1.0f;
         return 0f;
     }
 
@@ -186,12 +216,16 @@ public final class ZainInventoryManager {
     }
 
     public static int findBestWeaponSlot(SimpleContainer inv) {
+        return findBestCombatWeaponSlot(inv, null);
+    }
+
+    public static int findBestCombatWeaponSlot(SimpleContainer inv, LivingEntity target) {
         int bestSlot = -1;
-        float bestDmg = 0f;
+        float bestScore = 0f;
         for (int i = 0; i < inv.getContainerSize(); i++) {
-            float dmg = getMeleeWeaponScore(inv.getItem(i));
-            if (dmg > bestDmg) {
-                bestDmg = dmg;
+            float score = getCombatWeaponScore(inv.getItem(i), target);
+            if (score > bestScore) {
+                bestScore = score;
                 bestSlot = i;
             }
         }
@@ -227,13 +261,15 @@ public final class ZainInventoryManager {
         return bestSlot;
     }
 
-    /** Equips the best pickaxe/axe/shovel from backpack into main hand ONLY if stronger than current main hand. */
+    /** Equips the best pickaxe/axe/shovel/hoe from backpack into main hand ONLY if better than current main hand. */
     public static boolean equipBestToolForMineTarget(ZainEntity zain, String mineTarget) {
         String q = mineTarget == null ? "ore" : mineTarget.toLowerCase(Locale.ROOT);
         String kind = "pickaxe";
-        if (q.contains("wood") || q.contains("log") || q.contains("tree") || q.contains("لکڑی")) {
+        if (q.equals("hoe") || q.contains("crop") || q.contains("farm") || q.contains("wheat")) {
+            kind = "hoe";
+        } else if (q.contains("wood") || q.contains("log") || q.contains("tree") || q.contains("plank") || q.contains("لکڑی")) {
             kind = "axe";
-        } else if (q.contains("dirt") || q.contains("grass") || q.contains("sand") || q.contains("gravel") || q.contains("mitti") || q.contains("ret")) {
+        } else if (q.contains("dirt") || q.contains("grass") || q.contains("sand") || q.contains("gravel") || q.contains("clay") || q.contains("mitti") || q.contains("ret")) {
             kind = "shovel";
         }
         SimpleContainer inv = zain.getBackpack();
@@ -257,6 +293,26 @@ public final class ZainInventoryManager {
             if (inv.getItem(i).getItem() instanceof BowItem) return i;
         }
         return -1;
+    }
+
+    /** Checks BOTH main hand and backpack so Zain keeps using a bow already in hand instead of swapping away. */
+    public static boolean hasUsableBow(ZainEntity zain) {
+        if (zain == null) return false;
+        return zain.getMainHandItem().getItem() instanceof BowItem
+            || findBowSlot(zain.getBackpack()) >= 0;
+    }
+
+    public static boolean equipBowIfAvailable(ZainEntity zain) {
+        if (zain.getMainHandItem().getItem() instanceof BowItem) return true;
+        SimpleContainer inv = zain.getBackpack();
+        int bowSlot = findBowSlot(inv);
+        if (bowSlot < 0) return false;
+        ItemStack desired = inv.getItem(bowSlot);
+        ItemStack old = zain.getMainHandItem().copy();
+        zain.setItemInHand(InteractionHand.MAIN_HAND, desired.copy());
+        inv.setItem(bowSlot, old);
+        inv.setChanged();
+        return true;
     }
 
     public static int findShieldSlot(SimpleContainer inv) {
@@ -322,10 +378,16 @@ public final class ZainInventoryManager {
     }
 
     public static boolean equipBestWeapon(ZainEntity zain) {
+        return equipBestCombatWeapon(zain, null);
+    }
+
+    public static boolean equipBestCombatWeapon(ZainEntity zain, LivingEntity target) {
         SimpleContainer inv = zain.getBackpack();
-        int bestSlot = findBestWeaponSlot(inv);
+        int bestSlot = findBestCombatWeaponSlot(inv, target);
         if (bestSlot < 0) return false;
-        if (getMeleeWeaponScore(inv.getItem(bestSlot)) > getMeleeWeaponScore(zain.getMainHandItem())) {
+        float bagScore = getCombatWeaponScore(inv.getItem(bestSlot), target);
+        float handScore = getCombatWeaponScore(zain.getMainHandItem(), target);
+        if (bagScore > handScore) {
             ItemStack desired = inv.getItem(bestSlot);
             ItemStack old = zain.getMainHandItem().copy();
             zain.setItemInHand(InteractionHand.MAIN_HAND, desired.copy());

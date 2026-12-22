@@ -6,9 +6,14 @@ import com.zainai.entity.ZainMood;
 import com.zainai.entity.ZainState;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+import net.minecraft.world.entity.boss.wither.WitherBoss;
 import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.EnderMan;
 import net.minecraft.world.entity.monster.RangedAttackMob;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.AbstractArrow;
@@ -22,6 +27,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.phys.AABB;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 
@@ -66,7 +72,10 @@ public class ZainCombatGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
-        if (target != null && target.isAlive() && zain.distanceTo(target) < 28.0f) return true;
+        if (target != null && target.isAlive()) {
+            float maxDist = (target instanceof EnderDragon || target instanceof WitherBoss) ? 72.0f : 28.0f;
+            if (zain.distanceTo(target) < maxDist) return true;
+        }
         return lootPickupPos != null && lootWaitTicks > 0;
     }
 
@@ -75,6 +84,7 @@ public class ZainCombatGoal extends Goal {
         zain.setTarget(target);
         zain.setMood(ZainMood.FOCUSED);
         ZainInventoryManager.equipBestOffhandShield(zain);
+        ZainInventoryManager.equipBestCombatWeapon(zain, target);
         zain.setCurrentTask("Defending against " + target.getType().getDescription().getString());
     }
 
@@ -91,10 +101,11 @@ public class ZainCombatGoal extends Goal {
     public void tick() {
         if ((target == null || !target.isAlive()) && lootPickupPos != null) {
             if (lootWaitTicks-- > 0 && zain.getHealth() >= zain.getMaxHealth() * 0.4f) {
+                long nowTick = zain.level().getGameTime();
                 List<ItemEntity> drops = zain.level().getEntitiesOfClass(
                     ItemEntity.class,
                     new AABB(lootPickupPos).inflate(5.0),
-                    ItemEntity::isAlive
+                    it -> it.isAlive() && it.getPersistentData().getLong("ZainDroppedUntilTick") <= nowTick
                 );
                 if (!drops.isEmpty()) {
                     zain.getNavigation().moveTo(drops.get(0), 1.18D);
@@ -134,11 +145,30 @@ public class ZainCombatGoal extends Goal {
             zain.stopUsingItem();
         }
 
-        // 3. Bow combat when target is mid/far range and arrows are available
-        int bowSlot = ZainInventoryManager.findBowSlot(zain.getBackpack());
+        // 3. Bow combat (also prioritizes End Crystals during Ender Dragon fight; skips Endermen since they dodge arrows!)
+        boolean hasBow = ZainInventoryManager.hasUsableBow(zain);
         boolean hasArrow = ZainInventoryManager.countItem(zain.getBackpack(), Items.ARROW) > 0;
-        if (bowSlot >= 0 && hasArrow && dist >= 7.5 && dist <= 18.0 && zain.hasLineOfSight(target)) {
-            equipSlotToMainHand(bowSlot);
+        if (target instanceof EnderDragon && hasBow && hasArrow && bowCooldown <= 0) {
+            List<EndCrystal> crystals = zain.level().getEntitiesOfClass(
+                EndCrystal.class,
+                zain.getBoundingBox().inflate(56.0),
+                c -> c.isAlive() && zain.hasLineOfSight(c)
+            );
+            if (!crystals.isEmpty()) {
+                crystals.sort(Comparator.comparingDouble(zain::distanceToSqr));
+                EndCrystal crystal = crystals.get(0);
+                ZainInventoryManager.equipBowIfAvailable(zain);
+                zain.getLookControl().setLookAt(crystal, 35.0F, 35.0F);
+                fireArrowAtEntity(crystal);
+                bowCooldown = 34;
+                zain.setCurrentTask("Destroying End Crystal!");
+                return;
+            }
+        }
+        boolean targetDodgesArrows = target instanceof EnderMan;
+        double bowMaxRange = (target instanceof EnderDragon || target instanceof WitherBoss) ? 48.0 : 18.0;
+        if (!targetDodgesArrows && hasBow && hasArrow && dist >= 7.5 && dist <= bowMaxRange && zain.hasLineOfSight(target)) {
+            ZainInventoryManager.equipBowIfAvailable(zain);
             zain.getMoveControl().strafe(0.0F, 0.35F * strafeDir);
             if (zain.tickCount % 40 == 0) strafeDir = -strafeDir;
             if (bowCooldown <= 0) {
@@ -156,15 +186,8 @@ public class ZainCombatGoal extends Goal {
             return;
         }
 
-        // 5. Melee engagement with highest-damage sword or axe (no swapping loops)
-        int weaponSlot = ZainInventoryManager.findBestWeaponSlot(zain.getBackpack());
-        if (weaponSlot >= 0) {
-            float bagScore = ZainInventoryManager.getMeleeWeaponScore(zain.getBackpack().getItem(weaponSlot));
-            float handScore = ZainInventoryManager.getMeleeWeaponScore(zain.getMainHandItem());
-            if (bagScore > handScore) {
-                equipSlotToMainHand(weaponSlot);
-            }
-        }
+        // 5. Melee engagement: Sword preferred normally, Axe vs shield-blocking target
+        ZainInventoryManager.equipBestCombatWeapon(zain, target);
 
         zain.getNavigation().moveTo(target, 1.22D);
         if (dist <= 3.1 && attackCooldown <= 0) {
@@ -185,25 +208,26 @@ public class ZainCombatGoal extends Goal {
         }
     }
 
-    private void equipSlotToMainHand(int slot) {
-        ItemStack desired = zain.getBackpack().getItem(slot);
-        if (desired.isEmpty()) return;
-        ItemStack oldMain = zain.getMainHandItem().copy();
-        zain.setItemInHand(InteractionHand.MAIN_HAND, desired.copy());
-        zain.getBackpack().setItem(slot, oldMain);
+    private void fireArrowAt(LivingEntity target) {
+        fireArrowAtEntity(target);
     }
 
-    private void fireArrowAt(LivingEntity target) {
+    private void fireArrowAtEntity(Entity target) {
         if (!ZainInventoryManager.consumeItem(zain.getBackpack(), Items.ARROW, 1)) return;
-        ItemStack bow = zain.getMainHandItem().getItem() instanceof BowItem ? zain.getMainHandItem() : new ItemStack(Items.BOW);
+        ItemStack held = zain.getMainHandItem();
+        boolean usingRealBow = held.getItem() instanceof BowItem;
+        ItemStack bow = usingRealBow ? held : new ItemStack(Items.BOW);
         AbstractArrow arrow = ProjectileUtil.getMobArrow(zain, bow, 1.0F);
         double dx = target.getX() - zain.getX();
-        double dy = target.getY(0.3333333333333333D) - arrow.getY();
+        double dy = (target.getY() + target.getBbHeight() * 0.45D) - arrow.getY();
         double dz = target.getZ() - zain.getZ();
         double horiz = Math.sqrt(dx * dx + dz * dz);
-        arrow.shoot(dx, dy + horiz * 0.2D, dz, 1.6F, 6.0F);
+        arrow.shoot(dx, dy + horiz * 0.18D, dz, 1.8F, 4.5F);
         zain.playSound(SoundEvents.ARROW_SHOOT, 0.9F, 1.0F / (zain.getRandom().nextFloat() * 0.4F + 0.8F));
         zain.level().addFreshEntity(arrow);
+        if (usingRealBow && !zain.level().isClientSide) {
+            held.hurtAndBreak(1, zain, e -> e.broadcastBreakEvent(InteractionHand.MAIN_HAND));
+        }
         zain.awardSkillXp(SkillType.COMBAT, 6, "ranged bow shot");
     }
 }

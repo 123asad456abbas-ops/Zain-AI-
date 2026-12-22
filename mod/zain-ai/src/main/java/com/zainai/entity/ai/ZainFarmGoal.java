@@ -53,10 +53,11 @@ public class ZainFarmGoal extends Goal {
         // Walk over to collect dropped crop/seed entities first, then replant from real backpack
         if (dropPickupPos != null) {
             if (pickupWaitTicks-- > 0) {
+                long nowTick = sl.getGameTime();
                 List<ItemEntity> drops = sl.getEntitiesOfClass(
                     ItemEntity.class,
                     new AABB(dropPickupPos).inflate(4.0),
-                    ItemEntity::isAlive
+                    it -> it.isAlive() && it.getPersistentData().getLong("ZainDroppedUntilTick") <= nowTick
                 );
                 if (!drops.isEmpty()) {
                     zain.getNavigation().moveTo(drops.get(0), 1.18D);
@@ -115,6 +116,7 @@ public class ZainFarmGoal extends Goal {
 
         BlockState state = sl.getBlockState(targetCrop);
         if (state.getBlock() instanceof CropBlock crop && crop.isMaxAge(state)) {
+            ZainInventoryManager.equipBestToolForMineTarget(zain, "hoe");
             zain.swing(InteractionHand.MAIN_HAND);
             // Authentic Minecraft block break: drops fall in world to be picked up!
             sl.destroyBlock(targetCrop, true, zain);
@@ -134,6 +136,7 @@ public class ZainFarmGoal extends Goal {
             for (int dy = -2; dy <= 2; dy++) {
                 for (int dz = -r; dz <= r; dz++) {
                     BlockPos pos = center.offset(dx, dy, dz);
+                    if (!level.hasChunkAt(pos)) continue;
                     if (isMatureCrop(level.getBlockState(pos))) return pos.immutable();
                 }
             }

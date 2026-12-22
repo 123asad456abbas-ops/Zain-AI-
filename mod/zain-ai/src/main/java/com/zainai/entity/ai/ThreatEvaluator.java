@@ -2,6 +2,8 @@ package com.zainai.entity.ai;
 
 import com.zainai.entity.ZainEntity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+import net.minecraft.world.entity.boss.wither.WitherBoss;
 import net.minecraft.world.entity.monster.Blaze;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.EnderMan;
@@ -39,6 +41,7 @@ public final class ThreatEvaluator {
     }
 
     public static boolean isHostileThreat(LivingEntity entity, ZainEntity zain, Player owner) {
+        if (entity instanceof EnderDragon || entity instanceof WitherBoss) return true;
         if (entity instanceof Enemy) return true;
         if (owner != null && owner.getLastHurtByMob() == entity) return true;
         if (owner != null && owner.getLastHurtMob() == entity && !(entity instanceof Player)) return true;
@@ -62,6 +65,10 @@ public final class ThreatEvaluator {
 
         if (mob instanceof Creeper creeper) {
             score += creeper.isIgnited() || creeper.getSwellDir() > 0 ? 120.0 : 50.0;
+        } else if (mob instanceof WitherBoss) {
+            score += 110.0;
+        } else if (mob instanceof EnderDragon) {
+            score += 105.0;
         } else if (mob instanceof Warden) {
             score += 95.0; // Dangerous - Zain warns & coordinates retreat/defense
         } else if (mob instanceof WitherSkeleton) {
@@ -77,6 +84,7 @@ public final class ThreatEvaluator {
 
     public static boolean isTooDangerousAlone(LivingEntity mob, ZainEntity zain) {
         if (mob instanceof Warden) return true;
+        if (mob instanceof WitherBoss && zain.getHealth() < zain.getMaxHealth() * 0.45f) return true;
         if (mob instanceof Creeper c && (c.getSwellDir() > 0 || c.isIgnited()) && zain.distanceTo(c) < 5.0f) return true;
         return zain.getHealth() < zain.getMaxHealth() * 0.30f;
     }

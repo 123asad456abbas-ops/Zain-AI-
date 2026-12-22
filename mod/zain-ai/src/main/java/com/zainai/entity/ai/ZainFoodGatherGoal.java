@@ -101,10 +101,11 @@ public class ZainFoodGatherGoal extends Goal {
         // Phase 1: walk to real dropped food items so Zain physically picks them up
         if (dropPickupPos != null) {
             if (pickupWaitTicks-- > 0) {
+                long nowTick = sl.getGameTime();
                 List<ItemEntity> drops = sl.getEntitiesOfClass(
                     ItemEntity.class,
                     new AABB(dropPickupPos).inflate(4.5),
-                    ItemEntity::isAlive
+                    it -> it.isAlive() && it.getPersistentData().getLong("ZainDroppedUntilTick") <= nowTick
                 );
                 if (!drops.isEmpty()) {
                     ItemEntity nearest = drops.get(0);
@@ -163,8 +164,11 @@ public class ZainFoodGatherGoal extends Goal {
                 }
                 return;
             }
+            if (!st.is(Blocks.SWEET_BERRY_BUSH)) {
+                ZainInventoryManager.equipBestToolForMineTarget(zain, "hoe");
+            }
             zain.swing(InteractionHand.MAIN_HAND);
-            if (st.is(Blocks.SWEET_BERRY_BUSH)) {
+            if (st.is(Blocks.SWEET_BERRY_BUSH) && st.hasProperty(SweetBerryBushBlock.AGE)) {
                 int age = st.getValue(SweetBerryBushBlock.AGE);
                 int amount = (age >= 3 ? 2 : 1) + sl.random.nextInt(2);
                 net.minecraft.world.level.block.Block.popResource(
@@ -184,18 +188,8 @@ public class ZainFoodGatherGoal extends Goal {
 
         // Phase 4: hunt passive food animal like a real survival player
         if (huntTarget != null && huntTarget.isAlive()) {
-            // Equip best melee weapon if available in backpack
-            int weaponSlot = ZainInventoryManager.findBestWeaponSlot(zain.getBackpack());
-            if (weaponSlot >= 0) {
-                float bagScore = ZainInventoryManager.getMeleeWeaponScore(zain.getBackpack().getItem(weaponSlot));
-                float handScore = ZainInventoryManager.getMeleeWeaponScore(zain.getMainHandItem());
-                if (bagScore > handScore) {
-                    ItemStack desired = zain.getBackpack().getItem(weaponSlot);
-                    ItemStack old = zain.getMainHandItem().copy();
-                    zain.setItemInHand(InteractionHand.MAIN_HAND, desired.copy());
-                    zain.getBackpack().setItem(weaponSlot, old);
-                }
-            }
+            // Equip best melee weapon for hunting (Sword preferred over Axe)
+            ZainInventoryManager.equipBestCombatWeapon(zain, huntTarget);
             zain.getLookControl().setLookAt(huntTarget, 30.0F, 30.0F);
             double dist = zain.distanceTo(huntTarget);
             zain.getNavigation().moveTo(huntTarget, 1.25D);
@@ -227,6 +221,7 @@ public class ZainFoodGatherGoal extends Goal {
             for (int dy = -3; dy <= 3; dy++) {
                 for (int dz = -r; dz <= r; dz++) {
                     BlockPos pos = center.offset(dx, dy, dz);
+                    if (!level.hasChunkAt(pos)) continue;
                     if (!isFoodPlant(level.getBlockState(pos))) continue;
                     double d = center.distSqr(pos);
                     if (d < bestDistSq) {
@@ -241,7 +236,9 @@ public class ZainFoodGatherGoal extends Goal {
 
     private boolean isFoodPlant(BlockState st) {
         if (st.getBlock() instanceof CropBlock crop && crop.isMaxAge(st)) return true;
-        return st.is(Blocks.SWEET_BERRY_BUSH) && st.getValue(SweetBerryBushBlock.AGE) >= 2;
+        return st.is(Blocks.SWEET_BERRY_BUSH)
+            && st.hasProperty(SweetBerryBushBlock.AGE)
+            && st.getValue(SweetBerryBushBlock.AGE) >= 2;
     }
 
     private Animal findNearbyFoodAnimal(ServerLevel level) {

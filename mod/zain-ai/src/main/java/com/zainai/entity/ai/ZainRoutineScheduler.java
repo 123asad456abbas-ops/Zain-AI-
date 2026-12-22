@@ -97,10 +97,12 @@ public final class ZainRoutineScheduler {
         if (isStorm || isRaining) buildStoreScore += 10;
         buildStoreScore -= recencyPenalty(data, Activity.BUILDING_STORAGE, gameTime, 2400L, 16);
 
+        int energy = data.getEnergy();
         int exploreScore = isDay && !isStorm ? 22 : 4;
-        if (food >= minFood && wood >= minWood && cobble >= minCobble && hpRatio >= 0.75f && filledSlots < 19) {
+        if (food >= minFood && wood >= minWood && cobble >= minCobble && hpRatio >= 0.75f && filledSlots < 19 && energy >= 45) {
             exploreScore += 24;
         }
+        if (energy < 35) exploreScore -= 22;
         if (nearbyThreats >= 2) exploreScore -= 25;
         exploreScore -= recencyPenalty(data, Activity.EXPLORATION, gameTime, 6000L, 24);
 
@@ -109,6 +111,7 @@ public final class ZainRoutineScheduler {
         if (isDusk && !hasHomeHere) nightSafetyScore += 34;
         if (isStorm) nightSafetyScore += 28;
         if (hpRatio < 0.5f) nightSafetyScore += 36;
+        if (energy < 30) nightSafetyScore += 28;
         if (nearbyThreats >= 2 && !isDay) nightSafetyScore += 22;
 
         int ownerAssistScore = 8;

@@ -95,6 +95,11 @@ public class ZainBuildGoal extends Goal {
                 return;
             }
 
+            if (!sl.hasChunkAt(worldPos)) {
+                zain.getNavigation().moveTo(worldPos.getX() + 0.5, worldPos.getY(), worldPos.getZ() + 0.5, 1.1D);
+                zain.setCurrentTask("Approaching build site");
+                return;
+            }
             zain.getLookControl().setLookAt(worldPos.getX() + 0.5, worldPos.getY() + 0.5, worldPos.getZ() + 0.5);
             BlockState existing = sl.getBlockState(worldPos);
 
@@ -337,7 +342,7 @@ public class ZainBuildGoal extends Goal {
         if (block instanceof LadderBlock && state.hasProperty(LadderBlock.FACING)) {
             for (Direction dir : Direction.Plane.HORIZONTAL) {
                 BlockPos behind = pos.relative(dir.getOpposite());
-                if (sl.getBlockState(behind).isFaceSturdy(sl, behind, dir)) {
+                if (sl.hasChunkAt(behind) && sl.getBlockState(behind).isFaceSturdy(sl, behind, dir)) {
                     return state.setValue(LadderBlock.FACING, dir);
                 }
             }
@@ -360,10 +365,15 @@ public class ZainBuildGoal extends Goal {
             data.recordRoutineCompleted("BUILDING_STORAGE", sl.getGameTime());
         }
         data.completeSharedProject(plan.getName());
+        data.completePromise(plan.getName());
+        data.incrementSharedWinsCount();
+        data.incrementStructuresBuilt();
+        data.completeMission("build_structure");
         data.setActiveBuildPlan(null);
         zain.awardSkillXp(SkillType.BUILDING, 40, "completed " + plan.getName());
         zain.addFriendship(15);
         zain.setMood(ZainMood.PROUD);
+        zain.triggerEmote(com.zainai.entity.ZainEmote.CELEBRATE);
         zain.setZainState(ZainState.FOLLOW);
         zain.setCurrentTask("Finished " + plan.getName() + "!");
         zain.sendLocalizedToOwner(

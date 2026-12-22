@@ -86,9 +86,18 @@ public class ZainFollowPlayerGoal extends Goal {
             return;
         }
 
-        // Real swimming boost across rivers & oceans
+        // Real swimming, drowning resurfacing & optional real boat crossing across rivers/oceans
         if (zain.isInWater()) {
-            if (zain.horizontalCollision || owner.getY() > zain.getY() - 0.5 || zain.getAirSupply() < 160) {
+            boolean lowAir = zain.getAirSupply() < 180;
+            if (lowAir) {
+                zain.getJumpControl().jump();
+                zain.setDeltaMovement(zain.getDeltaMovement().x, Math.max(0.14, zain.getDeltaMovement().y + 0.08), zain.getDeltaMovement().z);
+                zain.setCurrentTask("Resurfacing for air");
+            } else if (navCooldown == 0 && !(zain.getVehicle() instanceof Boat)
+                && blockNav.tryPlaceBoatForCrossing(zain, sl, owner.blockPosition())) {
+                navCooldown = 40;
+                return;
+            } else if (zain.horizontalCollision || owner.getY() > zain.getY() - 0.5) {
                 zain.getJumpControl().jump();
             }
         }

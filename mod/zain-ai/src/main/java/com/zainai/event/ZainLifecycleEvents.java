@@ -7,12 +7,16 @@ import com.zainai.entity.ZainEmote;
 import com.zainai.entity.ZainEntity;
 import com.zainai.entity.ZainMood;
 import com.zainai.entity.ZainState;
+import com.zainai.entity.ai.ZainProgressionHelper;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+import net.minecraft.world.entity.boss.wither.WitherBoss;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -57,6 +61,20 @@ public final class ZainLifecycleEvents {
             existing.setOwner(player);
             existing.syncSnapshotToOwner();
         }
+    }
+
+    /**
+     * Tracks REAL verified boss defeats (Ender Dragon / Wither) — never faked or simulated via chat.
+     */
+    @SubscribeEvent
+    public static void onLivingDeath(LivingDeathEvent event) {
+        if (event.getEntity() == null || event.getEntity().level().isClientSide()) return;
+        if (!(event.getEntity() instanceof EnderDragon) && !(event.getEntity() instanceof WitherBoss)) return;
+        if (!(event.getEntity().level() instanceof ServerLevel sl)) return;
+        ZainSavedData data = ZainSavedData.get(sl);
+        ZainEntity zain = ZainEntity.findExisting(sl);
+        ServerPlayer owner = findOnlineOwner(sl.getServer(), data);
+        ZainProgressionHelper.recordVerifiedBossDefeat(sl, data, event.getEntity(), zain, owner);
     }
 
     /**
@@ -165,14 +183,19 @@ public final class ZainLifecycleEvents {
             respawned.triggerEmote(ZainEmote.WAVE);
             respawned.setCurrentTask("Respawned & ready");
             boolean keptItems = ZainConfig.COMMON.keepInventoryOnDeath.get();
+            boolean hasRecovery = !keptItems && ZainConfig.COMMON.deathRecoveryReminder.get()
+                && data.isRecoveryPending() && data.getLastDeathPos() != null;
+            String recSuffix = hasRecovery
+                ? " Recovery: " + data.getLastDeathPos().toShortString() + " [" + ZainEntity.formatDimensionName(data.getLastDeathDimension()) + "]"
+                : "";
             respawned.sendLocalizedToOwner(
                 keptItems
                     ? "Main respawn ho gaya dost! Mera saman aur yaadein safe hain."
-                    : "Main respawn ho gaya dost! Yaadein safe hain — agar koi gear gira ho to wapas utha lein.",
+                    : "Main respawn ho gaya dost! Yaadein safe hain — agar koi gear gira ho to wapas utha lein." + recSuffix,
                 keptItems
                     ? "I'm back! My memories and backed-up gear are safe."
-                    : "I'm back! All my memories are intact — let's recover any dropped gear!",
-                "میں واپس آ گیا دوست! میری یادیں محفوظ ہیں۔",
+                    : "I'm back! All my memories are intact — let's recover any dropped gear!" + recSuffix,
+                "میں واپس آ گیا دوست! میری یادیں محفوظ ہیں۔" + recSuffix,
                 ZainMood.CHEERFUL
             );
             respawned.syncSnapshotToOwner();
@@ -202,7 +225,8 @@ public final class ZainLifecycleEvents {
 
         // Respect ongoing death recovery period
         if (data.isPendingRespawn()) {
-            long secsLeft = Math.max(1L, (data.getRespawnReadyGameTime() - level.getServer().overworld().getGameTime()) / 20L);
+            long nowTicks = level.getServer() != null ? level.getServer().overworld().getGameTime() : level.getGameTime();
+            long secsLeft = Math.max(1L, (data.getRespawnReadyGameTime() - nowTicks) / 20L);
             player.displayClientMessage(
                 net.minecraft.network.chat.Component.literal("§e[Zain] §fRecovering from defeat... respawning in " + secsLeft + "s."),
                 false
@@ -217,22 +241,7 @@ public final class ZainLifecycleEvents {
             boolean firstEver = !data.hasJoinedWorldOnce();
             data.setHasJoinedWorldOnce(true);
             spawned.setZainState(ZainState.FOLLOW);
-            spawned.triggerEmote(ZainEmote.WAVE);
-            if (firstEver) {
-                spawned.sendLocalizedToOwner(
-                    "Assalam-o-Alaikum dost! Main Zain hoon — ab se tumhara survival partner! Normal chat ya V se baat karo, Shift+Right-Click se mera bag dekho.",
-                    "Hey friend! I'm Zain, your survival partner! Talk in normal chat or hold V for voice, and Shift+Right-Click me to inspect my inventory.",
-                    "السلام علیکم دوست! میں زین ہوں، تمہارا سروائیول پارٹنر!",
-                    ZainMood.CHEERFUL
-                );
-            } else {
-                spawned.sendLocalizedToOwner(
-                    "Wapas aa gaya dost! Chalo adventure continue karte hain.",
-                    "Back in the world with you! Ready to continue our adventure.",
-                    "واپس آ گیا دوست! چلو ایڈونچر جاری رکھیں۔",
-                    ZainMood.CHEERFUL
-                );
-            }
+            spawned.announcePlayerStyleJoin(level, player, firstEver);
             spawned.syncSnapshotToOwner();
         }
     }

@@ -286,6 +286,24 @@ public final class ProceduralHouseBuilder {
         if (lower.contains("shelter") || lower.contains("night") || lower.contains("quick") || lower.contains("رات")) {
             return createQuickNightShelter(origin, learnedPreferences);
         }
+        if (lower.contains("bridge") || lower.contains("pul")) {
+            return createSurvivalBridge(origin, permissionThreshold, learnedPreferences);
+        }
+        if (lower.contains("portal") || lower.contains("nether")) {
+            return createNetherPortalFrame(origin, permissionThreshold, learnedPreferences);
+        }
+        if (lower.contains("castle") || lower.contains("keep") || lower.contains("qila")) {
+            return createCastleKeep(origin, permissionThreshold, learnedPreferences);
+        }
+        if (lower.contains("wall") || lower.contains("fort") || lower.contains("deewar")) {
+            return createKingdomWall(origin, permissionThreshold, learnedPreferences);
+        }
+        if (lower.contains("dock") || lower.contains("harbour") || lower.contains("harbor") || lower.contains("port")) {
+            return createHarbourDock(origin, permissionThreshold, learnedPreferences);
+        }
+        if (lower.contains("farm") || lower.contains("garden") || lower.contains("khet")) {
+            return createStarterWaterFarm(origin, permissionThreshold, learnedPreferences);
+        }
         if (lower.contains("tower") || lower.contains("watch") || lower.contains("مینار")) {
             return createWatchtower(origin, permissionThreshold, learnedPreferences);
         }
@@ -336,6 +354,182 @@ public final class ProceduralHouseBuilder {
         BuildPlan plan = new BuildPlan(
             "Guard Watchtower",
             "5x5 fortified stone watchtower with ladder, lookout deck, battlements, and beacon torch.",
+            origin,
+            steps,
+            steps.size() <= permissionThreshold,
+            true
+        );
+        return plan.applyMaterialPreferences(learnedPreferences);
+    }
+
+    public static BuildPlan createSurvivalBridge(BlockPos origin, int permissionThreshold, Map<String, String> learnedPreferences) {
+        List<BuildStep> steps = new ArrayList<>();
+        for (int z = 0; z < 12; z++) {
+            for (int x = 0; x <= 2; x++) {
+                steps.add(new BuildStep(x, 0, z, "minecraft:cobblestone", "Bridge deck", false, "foundation"));
+            }
+            steps.add(new BuildStep(0, 1, z, "minecraft:oak_fence", "Left guardrail", false, "walls"));
+            steps.add(new BuildStep(2, 1, z, "minecraft:oak_fence", "Right guardrail", false, "walls"));
+            if (z % 4 == 0) {
+                steps.add(new BuildStep(0, 2, z, "minecraft:torch", "Bridge lamp", false, "lighting"));
+                steps.add(new BuildStep(2, 2, z, "minecraft:torch", "Bridge lamp", false, "lighting"));
+            }
+        }
+        BuildPlan plan = new BuildPlan(
+            "Survival Stone Bridge",
+            "3x12 cobblestone bridge with oak fence railings and spacing torches (uses real backpack blocks).",
+            origin,
+            steps,
+            steps.size() <= permissionThreshold,
+            true
+        );
+        return plan.applyMaterialPreferences(learnedPreferences);
+    }
+
+    public static BuildPlan createNetherPortalFrame(BlockPos origin, int permissionThreshold, Map<String, String> learnedPreferences) {
+        List<BuildStep> steps = new ArrayList<>();
+        // Standard 4x5 obsidian portal frame (10 obsidian minimum corners left cobblestone)
+        steps.add(new BuildStep(1, 0, 0, "minecraft:obsidian", "Portal bottom", false, "foundation"));
+        steps.add(new BuildStep(2, 0, 0, "minecraft:obsidian", "Portal bottom", false, "foundation"));
+        for (int y = 1; y <= 3; y++) {
+            steps.add(new BuildStep(0, y, 0, "minecraft:obsidian", "Portal left pillar", false, "structure"));
+            steps.add(new BuildStep(3, y, 0, "minecraft:obsidian", "Portal right pillar", false, "structure"));
+        }
+        steps.add(new BuildStep(1, 4, 0, "minecraft:obsidian", "Portal top", false, "roof"));
+        steps.add(new BuildStep(2, 4, 0, "minecraft:obsidian", "Portal top", false, "roof"));
+        // Corner framing stone for clean look
+        steps.add(new BuildStep(0, 0, 0, "minecraft:stone_bricks", "Portal corner", false, "foundation"));
+        steps.add(new BuildStep(3, 0, 0, "minecraft:stone_bricks", "Portal corner", false, "foundation"));
+        steps.add(new BuildStep(0, 4, 0, "minecraft:stone_bricks", "Portal corner", false, "roof"));
+        steps.add(new BuildStep(3, 4, 0, "minecraft:stone_bricks", "Portal corner", false, "roof"));
+        BuildPlan plan = new BuildPlan(
+            "Nether Portal Frame",
+            "10-obsidian survival Nether portal frame (light manually with flint & steel once approved).",
+            origin,
+            steps,
+            false, // Always request approval before placing rare obsidian
+            true
+        );
+        return plan.applyMaterialPreferences(learnedPreferences);
+    }
+
+    public static BuildPlan createKingdomWall(BlockPos origin, int permissionThreshold, Map<String, String> learnedPreferences) {
+        List<BuildStep> steps = new ArrayList<>();
+        for (int x = 0; x <= 14; x++) {
+            for (int y = 0; y <= 4; y++) {
+                String mat = (y == 0) ? "minecraft:cobblestone" : "minecraft:stone_bricks";
+                steps.add(new BuildStep(x, y, 0, mat, "Kingdom wall", false, y == 0 ? "foundation" : "walls"));
+            }
+            if (x % 2 == 0) {
+                steps.add(new BuildStep(x, 5, 0, "minecraft:stone_bricks", "Battlement", false, "roof"));
+            }
+            steps.add(new BuildStep(x, 4, 1, "minecraft:stone_bricks", "Wall walkway", false, "roof"));
+            if (x % 5 == 0) {
+                steps.add(new BuildStep(x, 6, 0, "minecraft:torch", "Wall torch", false, "lighting"));
+            }
+        }
+        BuildPlan plan = new BuildPlan(
+            "Kingdom Curtain Wall",
+            "15-block stone brick kingdom wall segment with walkway, battlements, and torches.",
+            origin,
+            steps,
+            false,
+            true
+        );
+        return plan.applyMaterialPreferences(learnedPreferences);
+    }
+
+    public static BuildPlan createCastleKeep(BlockPos origin, int permissionThreshold, Map<String, String> learnedPreferences) {
+        List<BuildStep> steps = new ArrayList<>();
+        for (int y = 0; y <= 8; y++) {
+            for (int x = 0; x <= 10; x++) {
+                for (int z = 0; z <= 10; z++) {
+                    boolean border = x == 0 || x == 10 || z == 0 || z == 10;
+                    boolean corner = (x <= 1 || x >= 9) && (z <= 1 || z >= 9);
+                    if (y == 0) {
+                        steps.add(new BuildStep(x, y, z, border ? "minecraft:stone_bricks" : "minecraft:cobblestone", "Castle foundation", false, "foundation"));
+                    } else if (y == 7 && (border || x == 5 || z == 5)) {
+                        steps.add(new BuildStep(x, y, z, "minecraft:stone_bricks", "Upper parapet", false, "roof"));
+                    } else if (y == 8) {
+                        if (border && ((x + z) % 2 == 0 || corner)) {
+                            steps.add(new BuildStep(x, y, z, "minecraft:stone_bricks", "Castle battlement", false, "roof"));
+                        }
+                    } else if (border) {
+                        boolean gate = z == 10 && x >= 4 && x <= 6 && y <= 3;
+                        boolean window = (y == 4 || y == 5) && ((x == 3 || x == 7) && (z == 0 || z == 10) || (z == 3 || z == 7) && (x == 0 || x == 10));
+                        if (gate) {
+                            continue;
+                        } else if (window) {
+                            steps.add(new BuildStep(x, y, z, "minecraft:iron_bars", "Arrow slit", false, "window"));
+                        } else {
+                            steps.add(new BuildStep(x, y, z, corner ? "minecraft:cobblestone" : "minecraft:stone_bricks", "Keep wall", false, "walls"));
+                        }
+                    }
+                }
+            }
+        }
+        steps.add(new BuildStep(2, 9, 2, "minecraft:torch", "Corner beacon", false, "lighting"));
+        steps.add(new BuildStep(8, 9, 2, "minecraft:torch", "Corner beacon", false, "lighting"));
+        steps.add(new BuildStep(2, 9, 8, "minecraft:torch", "Corner beacon", false, "lighting"));
+        steps.add(new BuildStep(8, 9, 8, "minecraft:torch", "Corner beacon", false, "lighting"));
+        BuildPlan plan = new BuildPlan(
+            "Central Castle Keep",
+            "11x11 fortified stone brick castle keep with gatehouse opening, arrow slits, battlements, and corner beacons.",
+            origin,
+            steps,
+            false, // Large kingdom structure always requires explicit player approval
+            true
+        );
+        return plan.applyMaterialPreferences(learnedPreferences);
+    }
+
+    public static BuildPlan createHarbourDock(BlockPos origin, int permissionThreshold, Map<String, String> learnedPreferences) {
+        List<BuildStep> steps = new ArrayList<>();
+        for (int z = 0; z < 10; z++) {
+            for (int x = 0; x <= 3; x++) {
+                steps.add(new BuildStep(x, 0, z, "minecraft:oak_planks", "Dock decking", false, "foundation"));
+            }
+            if (z % 4 == 0) {
+                steps.add(new BuildStep(0, 1, z, "minecraft:oak_fence", "Mooring post", false, "walls"));
+                steps.add(new BuildStep(3, 1, z, "minecraft:oak_fence", "Mooring post", false, "walls"));
+                steps.add(new BuildStep(0, 2, z, "minecraft:torch", "Dock lamp", false, "lighting"));
+                steps.add(new BuildStep(3, 2, z, "minecraft:torch", "Dock lamp", false, "lighting"));
+            }
+        }
+        steps.add(new BuildStep(1, 1, 0, "minecraft:barrel[facing=up]", "Cargo barrel", false, "decor"));
+        steps.add(new BuildStep(2, 1, 0, "minecraft:chest[facing=south]", "Dock storage", false, "decor"));
+        BuildPlan plan = new BuildPlan(
+            "Harbour Dock",
+            "4x10 wooden harbour dock with mooring posts, torches, barrel, and dock storage chest.",
+            origin,
+            steps,
+            steps.size() <= permissionThreshold,
+            true
+        );
+        return plan.applyMaterialPreferences(learnedPreferences);
+    }
+
+    public static BuildPlan createStarterWaterFarm(BlockPos origin, int permissionThreshold, Map<String, String> learnedPreferences) {
+        List<BuildStep> steps = new ArrayList<>();
+        for (int x = 0; x <= 6; x++) {
+            for (int z = 0; z <= 6; z++) {
+                boolean border = x == 0 || x == 6 || z == 0 || z == 6;
+                if (border) {
+                    steps.add(new BuildStep(x, 1, z, "minecraft:oak_fence", "Farm fence", false, "walls"));
+                } else if (x == 3 && z == 3) {
+                    steps.add(new BuildStep(x, 0, z, "minecraft:water", "Center irrigation", false, "foundation"));
+                } else {
+                    steps.add(new BuildStep(x, 0, z, "minecraft:farmland[moisture=7]", "Farm plot", false, "foundation"));
+                }
+            }
+        }
+        steps.add(new BuildStep(0, 2, 0, "minecraft:torch", "Farm light", false, "lighting"));
+        steps.add(new BuildStep(6, 2, 0, "minecraft:torch", "Farm light", false, "lighting"));
+        steps.add(new BuildStep(0, 2, 6, "minecraft:torch", "Farm light", false, "lighting"));
+        steps.add(new BuildStep(6, 2, 6, "minecraft:torch", "Farm light", false, "lighting"));
+        BuildPlan plan = new BuildPlan(
+            "Irrigated Crop Farm",
+            "7x7 fenced irrigated farmland plot ready for wheat, carrots, or potatoes.",
             origin,
             steps,
             steps.size() <= permissionThreshold,

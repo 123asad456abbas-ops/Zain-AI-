@@ -69,16 +69,50 @@ public final class NaturalCommandParser {
             }
         }
 
-        // Give / drop requested item from Zain's REAL backpack (auto-checks chests & gathers if missing)
-        boolean isGiveCommand = containsAny(m, "give me", "give ", "hand me", "drop me", "pass me", "share ",
-            "mujhe ", "muje ", "de do", "dedo", "idhar do", "مجھے دو");
-        boolean hasUrduGive = (m.matches(".*\\b(do|dedo|de do|chahiye|chaie)\\b.*") || m.contains("مجھے")) && containsItemKeyword(m);
+        // Gather-and-deliver command (e.g., "bring me 20 oak logs", "collect 10 iron for me")
+        boolean isDeliverCommand = containsAny(m, "bring me", "collect for me", "gather for me", "fetch me", "la do", "le aao");
+        if (isDeliverCommand && containsItemKeyword(m) && !mentionsContainer) {
+            String item = extractItemQuery(m);
+            int delivCount = qty > 0 ? Math.min(64, qty) : 16;
+            if (!item.isEmpty()) {
+                return new ParsedIntent(null, "DELIVER:" + item, delivCount,
+                    "Bag check kar ke baaki " + item.replace('_', ' ') + " collect kar ke la raha hoon!");
+            }
+        }
+
+        // Behaviour mode switches
+        if (containsAny(m, "companion mode", "buddy mode")) {
+            return new ParsedIntent(null, "MODE:COMPANION", 0, "Companion mode ON — main tumhare saath rahunga.");
+        }
+        if (containsAny(m, "autonomous mode", "survival mode")) {
+            return new ParsedIntent(null, "MODE:AUTONOMOUS", 0, "Autonomous survival mode ON!");
+        }
+        if (containsAny(m, "team mode", "adventure mode", "team adventure")) {
+            return new ParsedIntent(null, "MODE:TEAM_ADVENTURE", 0, "Team Adventure mode ON!");
+        }
+
+        // Pause / Cancel / Permission shortcuts
+        if (m.equals("pause") || m.equals("cancel task")) {
+            return new ParsedIntent(null, "PAUSE", 0, "Active task rok diya dost!");
+        }
+        if (m.equals("approve") || m.equals("yes proceed") || m.equals("go ahead")) {
+            return new ParsedIntent(null, "APPROVE", 0, "Approved! Start kar raha hoon.");
+        }
+        if (m.equals("deny") || m.equals("cancel plan")) {
+            return new ParsedIntent(null, "DENY", 0, "Cancelled!");
+        }
+
+        // Give / drop / throw requested item from Zain's REAL backpack (physically drops toward player!)
+        boolean isGiveCommand = containsAny(m, "give me", "give ", "hand me", "drop me", "drop ", "throw me", "throw ",
+            "toss me", "toss ", "pass me", "share ", "mujhe ", "muje ", "de do", "dedo", "idhar do",
+            "fenk", "phenk", "pheko", "drop kar", "zameen par", "zameen pe", "مجھے دو");
+        boolean hasUrduGive = (m.matches(".*\\b(do|dedo|de do|chahiye|chaie|fenko|phenko|pheko)\\b.*") || m.contains("مجھے")) && containsItemKeyword(m);
         if (isGiveCommand && containsItemKeyword(m) || (!requireStrictImperative && hasUrduGive)) {
             String item = extractItemQuery(m);
             int giveCount = qty > 0 ? Math.min(64, qty) : 4;
             // Avoid catching "craft ... do" or "ghar banao"
             if (!item.isEmpty() && !containsAny(m, "craft", "build", "mine", "collect", "gather")) {
-                return new ParsedIntent(null, "GIVE:" + item, giveCount, "Check kar ke " + item + " de raha hoon!");
+                return new ParsedIntent(null, "GIVE:" + item, giveCount, "Check kar ke " + item + " drop kar raha hoon!");
             }
         }
 
@@ -174,10 +208,16 @@ public final class NaturalCommandParser {
 
         // Build
         boolean hasBuildVerb = containsAny(m, "build ", "construct ", "ghar banao", "house banao", "shelter banao",
-            "cottage banao", "tower banao", "small house", "تعمیر");
+            "cottage banao", "tower banao", "bridge banao", "castle banao", "portal banao", "small house", "تعمیر");
         if (hasBuildVerb || (!requireStrictImperative && m.equals("build"))) {
             String struct = "cottage";
             if (containsAny(m, "shelter", "night")) struct = "shelter";
+            else if (containsAny(m, "bridge", "pul")) struct = "bridge";
+            else if (containsAny(m, "portal", "nether")) struct = "portal";
+            else if (containsAny(m, "castle", "keep", "qila")) struct = "castle";
+            else if (containsAny(m, "wall", "deewar")) struct = "wall";
+            else if (containsAny(m, "dock", "harbour", "harbor")) struct = "dock";
+            else if (containsAny(m, "farm", "garden")) struct = "farm";
             else if (containsAny(m, "tower", "watch")) struct = "watchtower";
             return new ParsedIntent(ZainState.BUILD, struct, 0, struct + " ka plan aur preview tayar kar raha hoon!");
         }

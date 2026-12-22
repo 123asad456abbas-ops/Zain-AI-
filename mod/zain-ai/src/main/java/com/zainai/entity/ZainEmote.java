@@ -12,7 +12,9 @@ public enum ZainEmote {
     SHAKE_HEAD(38),
     SNEAK_GUARD(60),
     SHY(40),
-    EAT(34);
+    EAT(34),
+    SIT_REST(100),
+    THINK(55);
 
     private final int defaultDurationTicks;
 
@@ -38,6 +40,8 @@ public enum ZainEmote {
                 case "NO", "DISAGREE", "FACEPALM" -> SHAKE_HEAD;
                 case "GUARD", "SCARED", "HIDE", "BLOCK" -> SNEAK_GUARD;
                 case "BLUSH", "LOVE", "THANKS" -> SHY;
+                case "SIT", "REST", "RELAX", "CAMPFIRE", "CHILL" -> SIT_REST;
+                case "PONDER", "PLAN", "IDEA", "WONDER" -> THINK;
                 default -> NONE;
             };
         }

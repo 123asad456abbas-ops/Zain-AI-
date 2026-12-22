@@ -1,5 +1,6 @@
 package com.zainai.entity.ai;
 
+import com.zainai.config.ZainConfig;
 import com.zainai.entity.ZainEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -7,7 +8,9 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.BoatItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -155,11 +158,20 @@ public final class ZainBlockNavigator {
         if (!passable(sl, ahead) || !passable(sl, ahead.above())) return false;
 
         BlockState supportState = sl.getBlockState(support);
+        if (ZainProgressionHelper.isProtectedPlayerBlock(supportState)) return false;
         boolean needsBridge = supportState.isAir()
             || supportState.canBeReplaced()
             || supportState.is(Blocks.WATER)
             || supportState.is(Blocks.LAVA);
         if (!needsBridge) return false;
+
+        // Check gap span against autonomous small-bridge safety limits
+        if (zain.isAutonomousTaskActive() || zain.getOwnerPlayer() == null || zain.distanceTo(zain.getOwnerPlayer()) > 10.0f) {
+            if (!ZainConfig.COMMON.autonomousSmallBridges.get()) return false;
+            int maxSpan = ZainConfig.COMMON.maxAutonomousBridgeLength.get();
+            int span = countGapSpan(sl, feet, dir, maxSpan + 2);
+            if (span > maxSpan) return false;
+        }
 
         // Avoid wasting blocks directly inside deep lava source if too risky
         if (supportState.is(Blocks.LAVA) && sl.getBlockState(feet).is(Blocks.LAVA)) return false;
@@ -231,6 +243,73 @@ public final class ZainBlockNavigator {
         }
         zain.setCurrentTask("Building up safely");
         return true;
+    }
+
+    /**
+     * Counts consecutive gap/water/lava support tiles ahead along {@code dir}, up to {@code maxCheck}.
+     */
+    public static int countGapSpan(ServerLevel sl, BlockPos feetPos, Direction dir, int maxCheck) {
+        int span = 0;
+        for (int i = 1; i <= maxCheck; i++) {
+            BlockPos below = feetPos.relative(dir, i).below();
+            if (!sl.isInWorldBounds(below)) break;
+            BlockState st = sl.getBlockState(below);
+            if (st.isAir() || st.canBeReplaced() || st.is(Blocks.WATER) || st.is(Blocks.LAVA)) {
+                span++;
+            } else {
+                break;
+            }
+        }
+        return span;
+    }
+
+    /**
+     * Uses a REAL boat from Zain's backpack to cross wide water (> 8 blocks) when swimming would be slow.
+     * Never spawns free boats.
+     */
+    public boolean tryPlaceBoatForCrossing(ZainEntity zain, ServerLevel sl, BlockPos dest) {
+        if (zain.getVehicle() instanceof Boat || !zain.isInWater()) return false;
+        BlockPos feet = zain.blockPosition();
+        Direction dir = horizontalDirToward(feet, dest);
+        int waterSpan = countWaterSpan(sl, feet, dir, 10);
+        if (waterSpan < 8) return false;
+
+        SimpleContainer inv = zain.getBackpack();
+        int boatSlot = -1;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            if (inv.getItem(i).getItem() instanceof BoatItem) {
+                boatSlot = i;
+                break;
+            }
+        }
+        if (boatSlot < 0) return false;
+
+        ItemStack stack = inv.getItem(boatSlot);
+        stack.shrink(1);
+        if (stack.isEmpty()) inv.setItem(boatSlot, ItemStack.EMPTY);
+        inv.setChanged();
+
+        Boat boat = new Boat(sl, zain.getX(), Math.ceil(zain.getY()), zain.getZ());
+        boat.setVariant(Boat.Type.OAK);
+        boat.setYRot(zain.getYRot());
+        sl.addFreshEntity(boat);
+        zain.startRiding(boat, true);
+        zain.setCurrentTask("Crossing water by boat");
+        return true;
+    }
+
+    private static int countWaterSpan(ServerLevel sl, BlockPos feetPos, Direction dir, int maxCheck) {
+        int count = 0;
+        for (int i = 1; i <= maxCheck; i++) {
+            BlockPos p = feetPos.relative(dir, i);
+            if (!sl.isInWorldBounds(p)) break;
+            if (sl.getBlockState(p).is(Blocks.WATER) || sl.getBlockState(p.below()).is(Blocks.WATER)) {
+                count++;
+            } else {
+                break;
+            }
+        }
+        return count;
     }
 
     private static boolean passable(ServerLevel sl, BlockPos pos) {

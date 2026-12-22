@@ -26,6 +26,7 @@ public class ZainModel extends HumanoidModel<ZainEntity> {
     ) {
         // Real action-linked crouching posture before parent animation computes offsets
         this.crouching = entity.isShiftKeyDown();
+        this.riding = entity.isPassenger() || entity.getActiveEmote() == ZainEmote.SIT_REST;
         super.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
 
         // Player-like swimming, climbing, jumping, and sprinting motion
@@ -113,6 +114,22 @@ public class ZainModel extends HumanoidModel<ZainEntity> {
                 this.rightArm.xRot = -1.35F + (float) Math.sin(ageInTicks * 0.9F) * 0.16F;
                 this.rightArm.yRot = -0.35F;
                 this.head.xRot += 0.18F;
+            }
+            case SIT_REST -> {
+                this.rightLeg.xRot = -1.38F;
+                this.leftLeg.xRot = -1.38F;
+                this.rightLeg.yRot = 0.22F;
+                this.leftLeg.yRot = -0.22F;
+                this.rightArm.xRot = -0.58F + (float) Math.sin(ageInTicks * 0.08F) * 0.05F;
+                this.leftArm.xRot = -0.52F - (float) Math.sin(ageInTicks * 0.08F) * 0.05F;
+                this.head.xRot += 0.06F + (float) Math.sin(ageInTicks * 0.06F) * 0.04F;
+            }
+            case THINK -> {
+                this.head.zRot = -0.14F;
+                this.head.xRot += 0.10F + (float) Math.sin(ageInTicks * 0.12F) * 0.05F;
+                this.rightArm.xRot = -1.55F;
+                this.rightArm.yRot = -0.38F;
+                this.leftArm.xRot = -0.35F;
             }
             default -> {}
         }

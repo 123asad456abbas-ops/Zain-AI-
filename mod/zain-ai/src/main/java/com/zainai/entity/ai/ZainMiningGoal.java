@@ -90,7 +90,7 @@ public class ZainMiningGoal extends Goal {
                 List<ItemEntity> drops = sl.getEntitiesOfClass(
                     ItemEntity.class,
                     new AABB(dropPickupPos).inflate(4.5),
-                    ItemEntity::isAlive
+                    it -> it.isAlive() && it.getPersistentData().getLong("ZainDroppedUntilTick") <= gameTime
                 );
                 if (!drops.isEmpty()) {
                     zain.getNavigation().moveTo(drops.get(0), 1.22D);
@@ -194,6 +194,12 @@ public class ZainMiningGoal extends Goal {
                 }
                 zain.setRequestedMineCount(0);
                 zain.setAutonomousTaskActive(false);
+                if (zain.isDeliverToOwnerAfterMine()) {
+                    zain.setZainState(ZainState.RETURN_TO_PLAYER);
+                    zain.setCurrentTask("Returning with " + got + "x " + targetName);
+                    zain.syncSnapshotToOwner();
+                    return;
+                }
                 if (zain.isResumeBuildWhenGathered()) {
                     com.zainai.building.BuildPlan plan = data.getActiveBuildPlan();
                     if (got > 0 && plan != null && plan.isApproved() && !plan.isComplete()) {
@@ -249,6 +255,11 @@ public class ZainMiningGoal extends Goal {
             return;
         }
 
+        // Always match the exact tool to the block being mined (recovers cleanly after combat swaps or in tunnel mode)
+        if (breakTicks == 0 || breakTicks % 10 == 0) {
+            ZainInventoryManager.equipBestToolForMineTarget(zain, toolKindForBlock(state));
+        }
+
         float speedMult = zain.getSkills().miningSpeedMultiplier();
         int totalTicks = Math.max(12, Math.round(36 / speedMult));
         breakTicks++;
@@ -262,6 +273,10 @@ public class ZainMiningGoal extends Goal {
             sl.destroyBlockProgress(zain.getId(), targetPos, -1);
             // Authentic Minecraft break: drop REAL ItemEntities into the world with sound & particles!
             sl.destroyBlock(targetPos, true, zain);
+            ItemStack held = zain.getMainHandItem();
+            if (!held.isEmpty() && held.isDamageableItem()) {
+                held.hurtAndBreak(1, zain, e -> e.broadcastBreakEvent(InteractionHand.MAIN_HAND));
+            }
             dropPickupPos = targetPos.immutable();
             pickupWaitTicks = 40;
             if (state.is(Blocks.DIAMOND_ORE) || state.is(Blocks.DEEPSLATE_DIAMOND_ORE)) {
@@ -326,6 +341,12 @@ public class ZainMiningGoal extends Goal {
                 zain.syncSnapshotToOwner();
                 return;
             }
+        }
+        if (zain.isDeliverToOwnerAfterMine()) {
+            zain.setZainState(ZainState.RETURN_TO_PLAYER);
+            zain.setCurrentTask("Returning to deliver " + zain.getDeliverQuery().replace('_', ' '));
+            zain.syncSnapshotToOwner();
+            return;
         }
         zain.setZainState(ZainState.FOLLOW);
         zain.syncSnapshotToOwner();
@@ -423,6 +444,13 @@ public class ZainMiningGoal extends Goal {
             ZainInventoryManager.consumeItem(zain.getBackpack(), Items.TORCH, 1);
             level.setBlockAndUpdate(pos, Blocks.TORCH.defaultBlockState());
         }
+    }
+
+    private String toolKindForBlock(BlockState state) {
+        if (state.is(BlockTags.LOGS) || state.is(BlockTags.MINEABLE_WITH_AXE)) return "axe";
+        if (state.is(BlockTags.MINEABLE_WITH_SHOVEL)) return "shovel";
+        if (state.is(BlockTags.MINEABLE_WITH_HOE)) return "hoe";
+        return "pickaxe";
     }
 
     private boolean isAdjacentToLava(ServerLevel level, BlockPos pos) {

@@ -1,6 +1,7 @@
 package com.zainai.data;
 
 import com.zainai.building.BuildPlan;
+import com.zainai.entity.ZainBehaviourMode;
 import com.zainai.entity.ZainMood;
 import com.zainai.entity.ZainState;
 import net.minecraft.core.BlockPos;
@@ -84,6 +85,44 @@ public final class ZainSavedData extends SavedData {
     // Smart Teamwork: remembered shared projects & non-spammy cooperation comms timer
     private final List<String> sharedProjects = new ArrayList<>();
     private long lastTeamworkChatMs = 0L;
+
+    // 1000-Day Campaign, Behaviour Modes, Death Recovery & Permission Gating
+    private static final int MAX_COMPLETED_MISSIONS = 64;
+    private ZainBehaviourMode behaviourMode = ZainBehaviourMode.AUTONOMOUS;
+    private final List<String> completedMissions = new ArrayList<>();
+    private final Map<String, Integer> bossesDefeated = new LinkedHashMap<>();
+    private int structuresBuiltCount = 0;
+    private int deathCount = 0;
+    private BlockPos lastDeathPos = null;
+    private String lastDeathDimension = "minecraft:overworld";
+    private boolean recoveryPending = false;
+    private String pendingPermissionKey = "";
+    private String pendingPermissionDesc = "";
+    private boolean day1000ReportSent = false;
+    private long lastProactiveNoteMs = 0L;
+
+    // Life, Personality & Personal Development (additive & backward-compatible)
+    private static final int MAX_VISITED_BIOMES = 48;
+    private static final int MAX_FAVOURITE_LOCATIONS = 20;
+    private static final int MAX_PROMISES = 12;
+    private static final int MAX_MISTAKES = 12;
+    private static final int MAX_RECENT_DIALOGUES = 16;
+    private int energy = 90; // 0-100 simulated rest/stamina affecting routine & mood
+    private String personalityStyle = "loyal, witty, curious, brave-but-cautious, practical teammate";
+    private String playerPreferenceNote = "";
+    private String lastDailyPhaseSpoken = "";
+    private String lastMilestoneTier = "New Companion";
+    private final List<String> visitedBiomes = new ArrayList<>();
+    private final Map<String, BlockPos> favouriteLocations = new LinkedHashMap<>();
+    private final List<String> promises = new ArrayList<>();
+    private final List<String> recentMistakes = new ArrayList<>();
+    private final List<String> recentDialogueIds = new ArrayList<>();
+    private long lastVillagerGreetMs = 0L;
+    private long lastCampfireRestMs = 0L;
+    private long lastCloseFightMs = 0L;
+    private long lastIdleThoughtMs = 0L;
+    private int nightsSurvivedTogether = 0;
+    private int sharedWinsCount = 0;
 
     public static ZainSavedData get(ServerLevel level) {
         ServerLevel overworld = level.getServer().overworld();
@@ -490,6 +529,29 @@ public final class ZainSavedData extends SavedData {
         if (!sharedProjects.isEmpty()) {
             sb.append(" | Shared project: ").append(sharedProjects.get(sharedProjects.size() - 1));
         }
+        sb.append(" | Mode: ").append(behaviourMode.getLabel());
+        if (!completedMissions.isEmpty()) {
+            sb.append(" | Missions: ").append(completedMissions.size());
+        }
+        if (!bossesDefeated.isEmpty()) {
+            sb.append(" | Bosses: ").append(bossesDefeated.toString());
+        }
+        if (recoveryPending && lastDeathPos != null) {
+            sb.append(" | RECOVERY PENDING at ").append(lastDeathPos.toShortString());
+        }
+        if (!pendingPermissionKey.isEmpty()) {
+            sb.append(" | Awaiting permission: ").append(pendingPermissionDesc);
+        }
+        sb.append(" | Energy: ").append(energy).append("/100");
+        if (!visitedBiomes.isEmpty()) {
+            sb.append(" | Biomes seen: ").append(visitedBiomes.size());
+        }
+        if (!promises.isEmpty()) {
+            sb.append(" | Promise: ").append(promises.get(promises.size() - 1));
+        }
+        if (!recentMistakes.isEmpty()) {
+            sb.append(" | Lesson: ").append(recentMistakes.get(recentMistakes.size() - 1));
+        }
         return sb.toString();
     }
 
@@ -676,6 +738,217 @@ public final class ZainSavedData extends SavedData {
         setDirty();
     }
 
+    // ---- 1000-Day Campaign, Modes, Death Recovery & Permission Persistence ----
+
+    public ZainBehaviourMode getBehaviourMode() { return behaviourMode; }
+    public void setBehaviourMode(ZainBehaviourMode mode) {
+        ZainBehaviourMode safe = mode == null ? ZainBehaviourMode.AUTONOMOUS : mode;
+        this.behaviourMode = safe;
+        this.autonomous = safe != ZainBehaviourMode.COMPANION;
+        setDirty();
+    }
+
+    public List<String> getCompletedMissions() { return Collections.unmodifiableList(completedMissions); }
+    public boolean completeMission(String missionId) {
+        if (missionId == null || missionId.isBlank()) return false;
+        String key = missionId.trim().toLowerCase();
+        if (completedMissions.contains(key)) return false;
+        completedMissions.add(key);
+        while (completedMissions.size() > MAX_COMPLETED_MISSIONS) completedMissions.remove(0);
+        setDirty();
+        return true;
+    }
+
+    public Map<String, Integer> getBossesDefeated() { return Collections.unmodifiableMap(bossesDefeated); }
+    public int getBossDefeatCount(String bossId) {
+        return bossId == null ? 0 : bossesDefeated.getOrDefault(bossId.trim().toLowerCase(), 0);
+    }
+    public void recordBossDefeat(String bossId) {
+        if (bossId == null || bossId.isBlank()) return;
+        bossesDefeated.merge(bossId.trim().toLowerCase(), 1, Integer::sum);
+        setDirty();
+    }
+
+    public int getStructuresBuiltCount() { return structuresBuiltCount; }
+    public void incrementStructuresBuilt() {
+        structuresBuiltCount++;
+        setDirty();
+    }
+
+    public int getDeathCount() { return deathCount; }
+    public BlockPos getLastDeathPos() { return lastDeathPos; }
+    public String getLastDeathDimension() { return lastDeathDimension; }
+    public boolean isRecoveryPending() { return recoveryPending; }
+
+    public void recordDeath(BlockPos pos, String dimensionId, boolean pendingDropRecovery) {
+        this.deathCount++;
+        this.lastDeathPos = pos == null ? null : pos.immutable();
+        this.lastDeathDimension = (dimensionId == null || dimensionId.isBlank()) ? "minecraft:overworld" : dimensionId;
+        this.recoveryPending = pendingDropRecovery;
+        setDirty();
+    }
+
+    public void clearRecoveryPending() {
+        if (this.recoveryPending) {
+            this.recoveryPending = false;
+            setDirty();
+        }
+    }
+
+    public String getPendingPermissionKey() { return pendingPermissionKey; }
+    public String getPendingPermissionDesc() { return pendingPermissionDesc; }
+    public void setPendingPermission(String key, String desc) {
+        this.pendingPermissionKey = key == null ? "" : key.trim();
+        this.pendingPermissionDesc = desc == null ? "" : desc.trim();
+        setDirty();
+    }
+    public void clearPendingPermission() {
+        if (!pendingPermissionKey.isEmpty() || !pendingPermissionDesc.isEmpty()) {
+            this.pendingPermissionKey = "";
+            this.pendingPermissionDesc = "";
+            setDirty();
+        }
+    }
+
+    public boolean isDay1000ReportSent() { return day1000ReportSent; }
+    public void setDay1000ReportSent(boolean sent) {
+        this.day1000ReportSent = sent;
+        setDirty();
+    }
+
+    public long getLastProactiveNoteMs() { return lastProactiveNoteMs; }
+    public void setLastProactiveNoteMs(long ms) {
+        this.lastProactiveNoteMs = ms;
+        setDirty();
+    }
+
+    // ---- Life, Personality, Needs & Personal Development Persistence ----
+
+    public int getEnergy() { return energy; }
+    public void setEnergy(int value) {
+        int clamped = Math.max(0, Math.min(100, value));
+        if (clamped != this.energy) {
+            this.energy = clamped;
+            setDirty();
+        }
+    }
+    public void adjustEnergy(int delta) {
+        setEnergy(this.energy + delta);
+    }
+
+    public String getPersonalityStyle() { return personalityStyle; }
+    public void setPersonalityStyle(String style) {
+        if (style != null && !style.isBlank()) {
+            this.personalityStyle = style.trim();
+            setDirty();
+        }
+    }
+
+    public String getPlayerPreferenceNote() { return playerPreferenceNote; }
+    public void setPlayerPreferenceNote(String note) {
+        this.playerPreferenceNote = note == null ? "" : note.trim();
+        setDirty();
+    }
+
+    public String getLastDailyPhaseSpoken() { return lastDailyPhaseSpoken; }
+    public void setLastDailyPhaseSpoken(String key) {
+        this.lastDailyPhaseSpoken = key == null ? "" : key.trim();
+        setDirty();
+    }
+
+    public String getLastMilestoneTier() { return lastMilestoneTier; }
+    public void setLastMilestoneTier(String tier) {
+        if (tier != null && !tier.isBlank() && !tier.equals(this.lastMilestoneTier)) {
+            this.lastMilestoneTier = tier;
+            setDirty();
+        }
+    }
+
+    public List<String> getVisitedBiomes() { return Collections.unmodifiableList(visitedBiomes); }
+    public boolean recordVisitedBiome(String biomeId) {
+        if (biomeId == null || biomeId.isBlank()) return false;
+        String clean = biomeId.trim().toLowerCase();
+        if (visitedBiomes.contains(clean)) return false;
+        visitedBiomes.add(clean);
+        while (visitedBiomes.size() > MAX_VISITED_BIOMES) visitedBiomes.remove(0);
+        setDirty();
+        return true;
+    }
+
+    public Map<String, BlockPos> getFavouriteLocations() { return Collections.unmodifiableMap(favouriteLocations); }
+    public boolean recordFavouriteLocation(String name, BlockPos pos) {
+        if (name == null || name.isBlank() || pos == null) return false;
+        String key = name.trim().toLowerCase();
+        if (favouriteLocations.containsKey(key)) return false;
+        favouriteLocations.put(key, pos.immutable());
+        while (favouriteLocations.size() > MAX_FAVOURITE_LOCATIONS) {
+            String oldest = favouriteLocations.keySet().iterator().next();
+            favouriteLocations.remove(oldest);
+        }
+        setDirty();
+        return true;
+    }
+
+    public List<String> getPromises() { return Collections.unmodifiableList(promises); }
+    public void addPromise(String promise) {
+        if (promise == null || promise.isBlank()) return;
+        String clean = promise.trim();
+        for (String existing : promises) {
+            if (existing.equalsIgnoreCase(clean)) return;
+        }
+        promises.add(clean);
+        while (promises.size() > MAX_PROMISES) promises.remove(0);
+        setDirty();
+    }
+    public void completePromise(String substring) {
+        if (substring == null || substring.isBlank()) return;
+        String lower = substring.trim().toLowerCase();
+        if (promises.removeIf(p -> p.toLowerCase().contains(lower))) {
+            setDirty();
+        }
+    }
+
+    public List<String> getRecentMistakes() { return Collections.unmodifiableList(recentMistakes); }
+    public void recordMistake(String lesson) {
+        if (lesson == null || lesson.isBlank()) return;
+        String clean = lesson.trim();
+        if (!recentMistakes.isEmpty() && recentMistakes.get(recentMistakes.size() - 1).equalsIgnoreCase(clean)) {
+            return;
+        }
+        recentMistakes.add(clean);
+        while (recentMistakes.size() > MAX_MISTAKES) recentMistakes.remove(0);
+        setDirty();
+    }
+
+    public boolean wasDialogueUsedRecently(String id) {
+        return id != null && recentDialogueIds.contains(id);
+    }
+    public void recordDialogueUsed(String id) {
+        if (id == null || id.isBlank()) return;
+        recentDialogueIds.remove(id);
+        recentDialogueIds.add(id);
+        while (recentDialogueIds.size() > MAX_RECENT_DIALOGUES) recentDialogueIds.remove(0);
+        setDirty();
+    }
+
+    public long getLastVillagerGreetMs() { return lastVillagerGreetMs; }
+    public void setLastVillagerGreetMs(long ms) { this.lastVillagerGreetMs = ms; setDirty(); }
+
+    public long getLastCampfireRestMs() { return lastCampfireRestMs; }
+    public void setLastCampfireRestMs(long ms) { this.lastCampfireRestMs = ms; setDirty(); }
+
+    public long getLastCloseFightMs() { return lastCloseFightMs; }
+    public void setLastCloseFightMs(long ms) { this.lastCloseFightMs = ms; setDirty(); }
+
+    public long getLastIdleThoughtMs() { return lastIdleThoughtMs; }
+    public void setLastIdleThoughtMs(long ms) { this.lastIdleThoughtMs = ms; setDirty(); }
+
+    public int getNightsSurvivedTogether() { return nightsSurvivedTogether; }
+    public void incrementNightsSurvivedTogether() { this.nightsSurvivedTogether++; setDirty(); }
+
+    public int getSharedWinsCount() { return sharedWinsCount; }
+    public void incrementSharedWinsCount() { this.sharedWinsCount++; setDirty(); }
+
     @Override
     public CompoundTag save(CompoundTag tag) {
         if (companionUuid != null) tag.putUUID("CompanionUuid", companionUuid);
@@ -820,6 +1093,79 @@ public final class ZainSavedData extends SavedData {
         }
         tag.put("SharedProjects", projList);
         tag.putLong("LastTeamworkChatMs", lastTeamworkChatMs);
+
+        tag.putString("BehaviourMode", behaviourMode.name());
+        ListTag missionList = new ListTag();
+        for (String m : completedMissions) {
+            CompoundTag mt = new CompoundTag();
+            mt.putString("Id", m);
+            missionList.add(mt);
+        }
+        tag.put("CompletedMissions", missionList);
+        CompoundTag bossTag = new CompoundTag();
+        for (Map.Entry<String, Integer> e : bossesDefeated.entrySet()) {
+            bossTag.putInt(e.getKey(), e.getValue());
+        }
+        tag.put("BossesDefeated", bossTag);
+        tag.putInt("StructuresBuiltCount", structuresBuiltCount);
+        tag.putInt("DeathCount", deathCount);
+        if (lastDeathPos != null) tag.putLong("LastDeathPos", lastDeathPos.asLong());
+        tag.putString("LastDeathDimension", lastDeathDimension);
+        tag.putBoolean("RecoveryPending", recoveryPending);
+        tag.putString("PendingPermKey", pendingPermissionKey);
+        tag.putString("PendingPermDesc", pendingPermissionDesc);
+        tag.putBoolean("Day1000ReportSent", day1000ReportSent);
+        tag.putLong("LastProactiveNoteMs", lastProactiveNoteMs);
+
+        tag.putInt("LifeEnergy", energy);
+        tag.putString("PersonalityStyle", personalityStyle);
+        tag.putString("PlayerPrefNote", playerPreferenceNote);
+        tag.putString("LastDailyPhase", lastDailyPhaseSpoken);
+        tag.putString("LastMilestoneTier", lastMilestoneTier);
+        tag.putLong("LastVillagerGreetMs", lastVillagerGreetMs);
+        tag.putLong("LastCampfireRestMs", lastCampfireRestMs);
+        tag.putLong("LastCloseFightMs", lastCloseFightMs);
+        tag.putLong("LastIdleThoughtMs", lastIdleThoughtMs);
+        tag.putInt("NightsSurvived", nightsSurvivedTogether);
+        tag.putInt("SharedWins", sharedWinsCount);
+
+        ListTag biomeList = new ListTag();
+        for (String b : visitedBiomes) {
+            CompoundTag bt = new CompoundTag();
+            bt.putString("Id", b);
+            biomeList.add(bt);
+        }
+        tag.put("VisitedBiomes", biomeList);
+
+        CompoundTag favTag = new CompoundTag();
+        for (Map.Entry<String, BlockPos> e : favouriteLocations.entrySet()) {
+            favTag.putLong(e.getKey(), e.getValue().asLong());
+        }
+        tag.put("FavouriteLocations", favTag);
+
+        ListTag promiseList = new ListTag();
+        for (String p : promises) {
+            CompoundTag pt = new CompoundTag();
+            pt.putString("Text", p);
+            promiseList.add(pt);
+        }
+        tag.put("Promises", promiseList);
+
+        ListTag mistakeList = new ListTag();
+        for (String m : recentMistakes) {
+            CompoundTag mt = new CompoundTag();
+            mt.putString("Text", m);
+            mistakeList.add(mt);
+        }
+        tag.put("RecentMistakes", mistakeList);
+
+        ListTag dlgList = new ListTag();
+        for (String dId : recentDialogueIds) {
+            CompoundTag dt = new CompoundTag();
+            dt.putString("Id", dId);
+            dlgList.add(dt);
+        }
+        tag.put("RecentDialogues", dlgList);
         return tag;
     }
 
@@ -974,6 +1320,79 @@ public final class ZainSavedData extends SavedData {
             }
         }
         if (tag.contains("LastTeamworkChatMs")) data.lastTeamworkChatMs = tag.getLong("LastTeamworkChatMs");
+        if (tag.contains("BehaviourMode")) {
+            try { data.behaviourMode = ZainBehaviourMode.valueOf(tag.getString("BehaviourMode")); }
+            catch (IllegalArgumentException ignored) {}
+        } else {
+            data.behaviourMode = data.autonomous ? ZainBehaviourMode.AUTONOMOUS : ZainBehaviourMode.COMPANION;
+        }
+        if (tag.contains("CompletedMissions", Tag.TAG_LIST)) {
+            ListTag missionList = tag.getList("CompletedMissions", Tag.TAG_COMPOUND);
+            for (int i = 0; i < missionList.size(); i++) {
+                String id = missionList.getCompound(i).getString("Id");
+                if (!id.isBlank() && !data.completedMissions.contains(id)) data.completedMissions.add(id);
+            }
+        }
+        if (tag.contains("BossesDefeated", Tag.TAG_COMPOUND)) {
+            CompoundTag bossTag = tag.getCompound("BossesDefeated");
+            for (String key : bossTag.getAllKeys()) data.bossesDefeated.put(key, bossTag.getInt(key));
+        }
+        if (tag.contains("StructuresBuiltCount")) data.structuresBuiltCount = Math.max(0, tag.getInt("StructuresBuiltCount"));
+        if (tag.contains("DeathCount")) data.deathCount = Math.max(0, tag.getInt("DeathCount"));
+        if (tag.contains("LastDeathPos")) data.lastDeathPos = BlockPos.of(tag.getLong("LastDeathPos"));
+        if (tag.contains("LastDeathDimension")) data.lastDeathDimension = tag.getString("LastDeathDimension");
+        if (tag.contains("RecoveryPending")) data.recoveryPending = tag.getBoolean("RecoveryPending");
+        if (tag.contains("PendingPermKey")) data.pendingPermissionKey = tag.getString("PendingPermKey");
+        if (tag.contains("PendingPermDesc")) data.pendingPermissionDesc = tag.getString("PendingPermDesc");
+        if (tag.contains("Day1000ReportSent")) data.day1000ReportSent = tag.getBoolean("Day1000ReportSent");
+        if (tag.contains("LastProactiveNoteMs")) data.lastProactiveNoteMs = tag.getLong("LastProactiveNoteMs");
+
+        if (tag.contains("LifeEnergy")) data.energy = Math.max(0, Math.min(100, tag.getInt("LifeEnergy")));
+        if (tag.contains("PersonalityStyle")) data.personalityStyle = tag.getString("PersonalityStyle");
+        if (tag.contains("PlayerPrefNote")) data.playerPreferenceNote = tag.getString("PlayerPrefNote");
+        if (tag.contains("LastDailyPhase")) data.lastDailyPhaseSpoken = tag.getString("LastDailyPhase");
+        if (tag.contains("LastMilestoneTier")) data.lastMilestoneTier = tag.getString("LastMilestoneTier");
+        if (tag.contains("LastVillagerGreetMs")) data.lastVillagerGreetMs = tag.getLong("LastVillagerGreetMs");
+        if (tag.contains("LastCampfireRestMs")) data.lastCampfireRestMs = tag.getLong("LastCampfireRestMs");
+        if (tag.contains("LastCloseFightMs")) data.lastCloseFightMs = tag.getLong("LastCloseFightMs");
+        if (tag.contains("LastIdleThoughtMs")) data.lastIdleThoughtMs = tag.getLong("LastIdleThoughtMs");
+        if (tag.contains("NightsSurvived")) data.nightsSurvivedTogether = Math.max(0, tag.getInt("NightsSurvived"));
+        if (tag.contains("SharedWins")) data.sharedWinsCount = Math.max(0, tag.getInt("SharedWins"));
+
+        if (tag.contains("VisitedBiomes", Tag.TAG_LIST)) {
+            ListTag biomeList = tag.getList("VisitedBiomes", Tag.TAG_COMPOUND);
+            for (int i = 0; i < biomeList.size(); i++) {
+                String b = biomeList.getCompound(i).getString("Id");
+                if (!b.isBlank() && !data.visitedBiomes.contains(b)) data.visitedBiomes.add(b);
+            }
+        }
+        if (tag.contains("FavouriteLocations", Tag.TAG_COMPOUND)) {
+            CompoundTag favTag = tag.getCompound("FavouriteLocations");
+            for (String key : favTag.getAllKeys()) {
+                data.favouriteLocations.put(key, BlockPos.of(favTag.getLong(key)));
+            }
+        }
+        if (tag.contains("Promises", Tag.TAG_LIST)) {
+            ListTag promiseList = tag.getList("Promises", Tag.TAG_COMPOUND);
+            for (int i = 0; i < promiseList.size(); i++) {
+                String p = promiseList.getCompound(i).getString("Text");
+                if (!p.isBlank()) data.promises.add(p);
+            }
+        }
+        if (tag.contains("RecentMistakes", Tag.TAG_LIST)) {
+            ListTag mistakeList = tag.getList("RecentMistakes", Tag.TAG_COMPOUND);
+            for (int i = 0; i < mistakeList.size(); i++) {
+                String m = mistakeList.getCompound(i).getString("Text");
+                if (!m.isBlank()) data.recentMistakes.add(m);
+            }
+        }
+        if (tag.contains("RecentDialogues", Tag.TAG_LIST)) {
+            ListTag dlgList = tag.getList("RecentDialogues", Tag.TAG_COMPOUND);
+            for (int i = 0; i < dlgList.size(); i++) {
+                String dId = dlgList.getCompound(i).getString("Id");
+                if (!dId.isBlank()) data.recentDialogueIds.add(dId);
+            }
+        }
         return data;
     }
 }
