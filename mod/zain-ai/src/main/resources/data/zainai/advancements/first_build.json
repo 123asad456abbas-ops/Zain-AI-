@@ -1,0 +1,23 @@
+{
+  "parent": "zainai:root",
+  "display": {
+    "icon": {
+      "item": "minecraft:oak_planks"
+    },
+    "title": {
+      "translate": "advancements.zainai.first_build.title"
+    },
+    "description": {
+      "translate": "advancements.zainai.first_build.desc"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "built_one": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

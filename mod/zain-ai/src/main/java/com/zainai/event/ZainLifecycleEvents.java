@@ -69,8 +69,33 @@ public final class ZainLifecycleEvents {
     @SubscribeEvent
     public static void onLivingDeath(LivingDeathEvent event) {
         if (event.getEntity() == null || event.getEntity().level().isClientSide()) return;
-        if (!(event.getEntity() instanceof EnderDragon) && !(event.getEntity() instanceof WitherBoss)) return;
         if (!(event.getEntity().level() instanceof ServerLevel sl)) return;
+
+        // Track owner player's death coordinates so the XP-bar locator dot guides recovery
+        if (event.getEntity() instanceof ServerPlayer deadPlayer) {
+            ZainSavedData data = ZainSavedData.get(sl);
+            if (data.getOwnerUuid() == null || data.getOwnerUuid().equals(deadPlayer.getUUID())) {
+                BlockPos dPos = deadPlayer.blockPosition();
+                String dimId = sl.dimension().location().toString();
+                data.recordOwnerDeath(dPos, dimId);
+                data.addMemory(com.zainai.data.MemoryEntry.Category.ADVENTURE,
+                    "Owner fell at " + dPos.toShortString() + " [" + ZainEntity.formatDimensionName(dimId) + "]");
+                deadPlayer.displayClientMessage(
+                    net.minecraft.network.chat.Component.literal(
+                        "§c[Zain] §fDeath waypoint saved at " + dPos.toShortString()
+                            + " [" + ZainEntity.formatDimensionName(dimId) + "] — red dot on XP bar! (/zain death clear)"
+                    ),
+                    false
+                );
+                ZainEntity zain = ZainEntity.findExisting(sl);
+                if (zain != null && zain.isAlive()) {
+                    zain.syncSnapshotToOwner();
+                }
+            }
+            return;
+        }
+
+        if (!(event.getEntity() instanceof EnderDragon) && !(event.getEntity() instanceof WitherBoss)) return;
         ZainSavedData data = ZainSavedData.get(sl);
         ZainEntity zain = ZainEntity.findExisting(sl);
         ServerPlayer owner = findOnlineOwner(sl.getServer(), data);
@@ -143,6 +168,39 @@ public final class ZainLifecycleEvents {
 
         ServerLevel overworld = server.overworld();
         ZainSavedData data = ZainSavedData.get(overworld);
+
+        // Auto-clear owner death waypoint when player returns near it & grant milestone advancements
+        ServerPlayer onlineOwner = findOnlineOwner(server, data);
+        if (onlineOwner != null) {
+            if (data.isOwnerDeathPending() && data.getOwnerDeathPos() != null) {
+                String playerDim = onlineOwner.level().dimension().location().toString();
+                if (playerDim.equals(data.getOwnerDeathDimension())
+                    && onlineOwner.blockPosition().distSqr(data.getOwnerDeathPos()) <= 5.0 * 5.0) {
+                    data.clearOwnerDeathWaypoint();
+                    onlineOwner.displayClientMessage(
+                        net.minecraft.network.chat.Component.literal("§a[Zain] §fReached your death point — red waypoint cleared!"),
+                        false
+                    );
+                    ZainEntity active = ZainEntity.findExisting(onlineOwner.serverLevel());
+                    if (active != null && active.isAlive()) {
+                        active.syncSnapshotToOwner();
+                    }
+                }
+            }
+            if (data.hasJoinedWorldOnce()) {
+                ZainProgressionHelper.grantAdvancement(onlineOwner, "root");
+            }
+            if (data.getFriendship() >= 95) {
+                ZainProgressionHelper.grantAdvancement(onlineOwner, "best_friends");
+            }
+            if (data.getStructuresBuiltCount() >= 1) {
+                ZainProgressionHelper.grantAdvancement(onlineOwner, "first_build");
+            }
+            if (com.zainai.entity.ai.ZainCampaignManager.getWorldDay(overworld) >= 100L) {
+                ZainProgressionHelper.grantAdvancement(onlineOwner, "day_100");
+            }
+        }
+
         if (!data.isPendingRespawn()) return;
         if (!ZainConfig.COMMON.autoRespawnOnDeath.get()) return;
 

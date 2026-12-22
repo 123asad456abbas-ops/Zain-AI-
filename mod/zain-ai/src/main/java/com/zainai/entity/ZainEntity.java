@@ -278,7 +278,9 @@ public class ZainEntity extends PathfinderMob {
         ZainBehaviourMode safe = mode == null ? ZainBehaviourMode.AUTONOMOUS : mode;
         this.entityData.set(DATA_AUTONOMOUS, safe != ZainBehaviourMode.COMPANION);
         if (this.level() instanceof ServerLevel sl) {
-            ZainSavedData.get(sl).setBehaviourMode(safe);
+            ZainSavedData data = ZainSavedData.get(sl);
+            data.setBehaviourMode(safe);
+            data.setIndependentMode(safe == ZainBehaviourMode.INDEPENDENT);
         }
         setCurrentTask("Mode: " + safe.getLabel());
         syncSnapshotToOwner();
@@ -471,6 +473,11 @@ public class ZainEntity extends PathfinderMob {
         if (query.contains("gold") || query.contains("sona")) return "gold";
         if (query.contains("diamond") || query.contains("heera")) return "diamond";
         if (query.contains("copper")) return "copper";
+        if (query.contains("redstone")) return "redstone";
+        if (query.contains("lapis")) return "lapis";
+        if (query.contains("emerald")) return "emerald";
+        if (query.contains("ancient") || query.contains("debris") || query.contains("netherite")) return "ancient_debris";
+        if (query.contains("quartz")) return "quartz";
         if (query.contains("sand")) return "sand";
         if (query.contains("dirt")) return "dirt";
         return query;
@@ -1630,8 +1637,12 @@ public class ZainEntity extends PathfinderMob {
 
     @Override
     protected void dropAllDeathLoot(DamageSource source) {
-        if (ZainConfig.COMMON.keepInventoryOnDeath.get()) {
-            // Keep-inventory mode: items are backed up into ZainSavedData with zero drops (no duplication).
+        boolean preserveOnDeath = ZainConfig.COMMON.keepInventoryOnDeath.get();
+        if (!preserveOnDeath && this.level() instanceof ServerLevel sl) {
+            preserveOnDeath = ZainSavedData.get(sl).isIndependentMode();
+        }
+        if (preserveOnDeath) {
+            // Keep-inventory / Independent Mode: items are backed up into ZainSavedData with zero drops (no duplication or loss).
             return;
         }
         // Survival-authentic mode: physically drop real backpack and equipment items once.
@@ -1665,7 +1676,7 @@ public class ZainEntity extends PathfinderMob {
         if (this.level() instanceof ServerLevel sl) {
             releaseForcedChunkTicket(sl);
             ZainSavedData data = ZainSavedData.get(sl);
-            boolean keep = ZainConfig.COMMON.keepInventoryOnDeath.get();
+            boolean keep = ZainConfig.COMMON.keepInventoryOnDeath.get() || data.isIndependentMode();
             if (keep) {
                 data.setSavedBackpack(captureInventorySnapshot());
             } else {
@@ -1839,7 +1850,9 @@ public class ZainEntity extends PathfinderMob {
         } else {
             ZainSavedData.get(level).setCompanionUuid(zain.getUUID());
         }
-        if (isRespawn && !ZainConfig.COMMON.keepInventoryOnDeath.get()) {
+        ZainSavedData data = ZainSavedData.get(level);
+        boolean preserveOnDeath = ZainConfig.COMMON.keepInventoryOnDeath.get() || data.isIndependentMode();
+        if (isRespawn && !preserveOnDeath) {
             // Survival-authentic respawn: never conjure replacement starter gear after dropping real items
             zain.starterKitGiven = true;
         } else {
@@ -1848,7 +1861,6 @@ public class ZainEntity extends PathfinderMob {
         if (!level.addFreshEntity(zain)) {
             return findExisting(level);
         }
-        ZainSavedData data = ZainSavedData.get(level);
         data.setCompanionUuid(zain.getUUID());
         if (!isRespawn && player != null) {
             data.addMemory(MemoryEntry.Category.ADVENTURE,

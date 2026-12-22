@@ -124,6 +124,39 @@ public final class ZainSavedData extends SavedData {
     private int nightsSurvivedTogether = 0;
     private int sharedWinsCount = 0;
 
+    // Owner death waypoint (for XP-bar locator recovery) & playstyle preset
+    private BlockPos ownerDeathPos = null;
+    private String ownerDeathDimension = "minecraft:overworld";
+    private boolean ownerDeathPending = false;
+    private String playstylePreset = "balanced";
+
+    // Pro Miner Expedition Memory (additive & backward-compatible; zero X-ray)
+    private static final int MAX_EXPLORED_CAVES = 32;
+    private static final int MAX_LAVA_HAZARDS = 48;
+    private static final int MAX_COMPLETED_BRANCHES = 64;
+    private final List<BlockPos> exploredCaves = new ArrayList<>();
+    private final List<BlockPos> lavaHazardSpots = new ArrayList<>();
+    private final List<String> completedBranches = new ArrayList<>();
+    private String miningStrategy = "IDLE";
+    private BlockPos miningHubPos = null;
+    private String miningAxis = "NORTH";
+    private int miningBranchIndex = 0;
+    private int miningBranchDepth = 0;
+    private String miningExpeditionTarget = "";
+    private int miningExpeditionCollected = 0;
+    private int miningCaveFailCount = 0;
+    private String lastMiningReport = "";
+
+    // Independent Mode Self-Planning State (additive & backward-compatible)
+    private static final int MAX_INDEPENDENT_STEPS = 8;
+    private boolean independentMode = false;
+    private final List<String> independentPlanSteps = new ArrayList<>();
+    private String independentCurrentStep = "";
+    private String independentLastCompleted = "";
+    private int independentCompletedCount = 0;
+    private String independentAiNote = "";
+    private long lastIndependentAiPlanMs = 0L;
+
     public static ZainSavedData get(ServerLevel level) {
         ServerLevel overworld = level.getServer().overworld();
         return overworld.getDataStorage().computeIfAbsent(ZainSavedData::load, ZainSavedData::new, DATA_NAME);
@@ -949,6 +982,225 @@ public final class ZainSavedData extends SavedData {
     public int getSharedWinsCount() { return sharedWinsCount; }
     public void incrementSharedWinsCount() { this.sharedWinsCount++; setDirty(); }
 
+    // ---- Owner Death Waypoint & Playstyle Preset ----
+
+    public BlockPos getOwnerDeathPos() { return ownerDeathPos; }
+    public String getOwnerDeathDimension() { return ownerDeathDimension; }
+    public boolean isOwnerDeathPending() { return ownerDeathPending && ownerDeathPos != null; }
+
+    public void recordOwnerDeath(BlockPos pos, String dimensionId) {
+        if (pos == null) return;
+        this.ownerDeathPos = pos.immutable();
+        this.ownerDeathDimension = (dimensionId == null || dimensionId.isBlank()) ? "minecraft:overworld" : dimensionId;
+        this.ownerDeathPending = true;
+        setDirty();
+    }
+
+    public void clearOwnerDeathWaypoint() {
+        if (this.ownerDeathPending) {
+            this.ownerDeathPending = false;
+            setDirty();
+        }
+    }
+
+    public String getPlaystylePreset() {
+        return playstylePreset == null || playstylePreset.isBlank() ? "balanced" : playstylePreset;
+    }
+
+    public void setPlaystylePreset(String preset) {
+        String norm = preset == null ? "balanced" : preset.trim().toLowerCase();
+        if (!"builder".equals(norm) && !"fighter".equals(norm) && !"balanced".equals(norm)) {
+            norm = "balanced";
+        }
+        this.playstylePreset = norm;
+        setDirty();
+    }
+
+    // ---- Pro Miner Persistent Memory ----
+
+    public List<BlockPos> getExploredCaves() { return Collections.unmodifiableList(exploredCaves); }
+    public void recordExploredCave(BlockPos pos) {
+        if (pos == null) return;
+        for (BlockPos existing : exploredCaves) {
+            if (existing.distSqr(pos) < 18.0 * 18.0) return;
+        }
+        exploredCaves.add(pos.immutable());
+        while (exploredCaves.size() > MAX_EXPLORED_CAVES) exploredCaves.remove(0);
+        setDirty();
+    }
+    public boolean isExploredCaveNear(BlockPos pos, double radius) {
+        if (pos == null) return false;
+        double rSq = radius * radius;
+        for (BlockPos c : exploredCaves) {
+            if (c.distSqr(pos) <= rSq) return true;
+        }
+        return false;
+    }
+
+    public List<BlockPos> getLavaHazardSpots() { return Collections.unmodifiableList(lavaHazardSpots); }
+    public void recordLavaHazard(BlockPos pos) {
+        if (pos == null) return;
+        for (BlockPos existing : lavaHazardSpots) {
+            if (existing.distSqr(pos) < 6.0 * 6.0) return;
+        }
+        lavaHazardSpots.add(pos.immutable());
+        while (lavaHazardSpots.size() > MAX_LAVA_HAZARDS) lavaHazardSpots.remove(0);
+        setDirty();
+    }
+    public boolean isNearLavaHazard(BlockPos pos, double radius) {
+        if (pos == null) return false;
+        double rSq = radius * radius;
+        for (BlockPos h : lavaHazardSpots) {
+            if (h.distSqr(pos) <= rSq) return true;
+        }
+        return false;
+    }
+
+    public List<String> getCompletedBranches() { return Collections.unmodifiableList(completedBranches); }
+    public void markBranchCompleted(String branchKey) {
+        if (branchKey == null || branchKey.isBlank() || completedBranches.contains(branchKey)) return;
+        completedBranches.add(branchKey);
+        while (completedBranches.size() > MAX_COMPLETED_BRANCHES) completedBranches.remove(0);
+        setDirty();
+    }
+    public boolean isBranchCompleted(String branchKey) {
+        return branchKey != null && completedBranches.contains(branchKey);
+    }
+
+    public String getMiningStrategy() { return miningStrategy == null || miningStrategy.isBlank() ? "IDLE" : miningStrategy; }
+    public void setMiningStrategy(String strategy) {
+        String safe = (strategy == null || strategy.isBlank()) ? "IDLE" : strategy.trim().toUpperCase();
+        if (!safe.equals(this.miningStrategy)) {
+            this.miningStrategy = safe;
+            setDirty();
+        }
+    }
+
+    public BlockPos getMiningHubPos() { return miningHubPos; }
+    public void setMiningHubPos(BlockPos pos) {
+        this.miningHubPos = pos == null ? null : pos.immutable();
+        setDirty();
+    }
+
+    public String getMiningAxis() { return miningAxis == null || miningAxis.isBlank() ? "NORTH" : miningAxis; }
+    public void setMiningAxis(String axis) {
+        this.miningAxis = (axis == null || axis.isBlank()) ? "NORTH" : axis.trim().toUpperCase();
+        setDirty();
+    }
+
+    public int getMiningBranchIndex() { return miningBranchIndex; }
+    public void setMiningBranchIndex(int idx) {
+        this.miningBranchIndex = Math.max(0, idx);
+        setDirty();
+    }
+
+    public int getMiningBranchDepth() { return miningBranchDepth; }
+    public void setMiningBranchDepth(int depth) {
+        this.miningBranchDepth = Math.max(0, depth);
+        setDirty();
+    }
+
+    public String getMiningExpeditionTarget() { return miningExpeditionTarget == null ? "" : miningExpeditionTarget; }
+    public void setMiningExpeditionTarget(String target) {
+        String safe = target == null ? "" : target.trim().toLowerCase();
+        if (!safe.equals(this.miningExpeditionTarget)) {
+            this.miningExpeditionTarget = safe;
+            this.miningExpeditionCollected = 0;
+            setDirty();
+        }
+    }
+
+    public int getMiningExpeditionCollected() { return miningExpeditionCollected; }
+    public void addMiningExpeditionCollected(int delta) {
+        if (delta <= 0) return;
+        this.miningExpeditionCollected += delta;
+        setDirty();
+    }
+
+    public int getMiningCaveFailCount() { return miningCaveFailCount; }
+    public void incrementMiningCaveFailCount() {
+        this.miningCaveFailCount++;
+        setDirty();
+    }
+    public void resetMiningCaveFailCount() {
+        if (this.miningCaveFailCount != 0) {
+            this.miningCaveFailCount = 0;
+            setDirty();
+        }
+    }
+
+    public String getLastMiningReport() { return lastMiningReport == null ? "" : lastMiningReport; }
+    public void setLastMiningReport(String report) {
+        this.lastMiningReport = report == null ? "" : report.trim();
+        setDirty();
+    }
+
+    // ---- Independent Mode Persistence ----
+
+    public boolean isIndependentMode() {
+        return independentMode || behaviourMode == ZainBehaviourMode.INDEPENDENT;
+    }
+
+    public void setIndependentMode(boolean active) {
+        this.independentMode = active;
+        if (active) {
+            this.behaviourMode = ZainBehaviourMode.INDEPENDENT;
+            this.autonomous = true;
+        } else if (this.behaviourMode == ZainBehaviourMode.INDEPENDENT) {
+            this.behaviourMode = ZainBehaviourMode.AUTONOMOUS;
+        }
+        setDirty();
+    }
+
+    public List<String> getIndependentPlanSteps() {
+        return Collections.unmodifiableList(independentPlanSteps);
+    }
+
+    public void setIndependentPlanSteps(List<String> steps) {
+        independentPlanSteps.clear();
+        if (steps != null) {
+            for (String s : steps) {
+                if (s != null && !s.isBlank()) {
+                    independentPlanSteps.add(s.trim());
+                    if (independentPlanSteps.size() >= MAX_INDEPENDENT_STEPS) break;
+                }
+            }
+        }
+        setDirty();
+    }
+
+    public String getIndependentCurrentStep() { return independentCurrentStep == null ? "" : independentCurrentStep; }
+    public void setIndependentCurrentStep(String step) {
+        String safe = step == null ? "" : step.trim();
+        if (!safe.equals(this.independentCurrentStep)) {
+            this.independentCurrentStep = safe;
+            setDirty();
+        }
+    }
+
+    public String getIndependentLastCompleted() { return independentLastCompleted == null ? "" : independentLastCompleted; }
+    public void recordIndependentStepCompleted(String step) {
+        if (step == null || step.isBlank()) return;
+        this.independentLastCompleted = step.trim();
+        this.independentCompletedCount++;
+        independentPlanSteps.removeIf(s -> s.equalsIgnoreCase(this.independentLastCompleted));
+        setDirty();
+    }
+
+    public int getIndependentCompletedCount() { return independentCompletedCount; }
+
+    public String getIndependentAiNote() { return independentAiNote == null ? "" : independentAiNote; }
+    public void setIndependentAiNote(String note) {
+        this.independentAiNote = note == null ? "" : note.trim();
+        setDirty();
+    }
+
+    public long getLastIndependentAiPlanMs() { return lastIndependentAiPlanMs; }
+    public void setLastIndependentAiPlanMs(long ms) {
+        this.lastIndependentAiPlanMs = ms;
+        setDirty();
+    }
+
     @Override
     public CompoundTag save(CompoundTag tag) {
         if (companionUuid != null) tag.putUUID("CompanionUuid", companionUuid);
@@ -1166,6 +1418,51 @@ public final class ZainSavedData extends SavedData {
             dlgList.add(dt);
         }
         tag.put("RecentDialogues", dlgList);
+
+        if (ownerDeathPos != null) tag.putLong("OwnerDeathPos", ownerDeathPos.asLong());
+        tag.putString("OwnerDeathDimension", ownerDeathDimension);
+        tag.putBoolean("OwnerDeathPending", ownerDeathPending);
+        tag.putString("PlaystylePreset", getPlaystylePreset());
+
+        long[] caveArr = new long[exploredCaves.size()];
+        for (int i = 0; i < exploredCaves.size(); i++) caveArr[i] = exploredCaves.get(i).asLong();
+        tag.putLongArray("ExploredCaves", caveArr);
+
+        long[] lavaArr = new long[lavaHazardSpots.size()];
+        for (int i = 0; i < lavaHazardSpots.size(); i++) lavaArr[i] = lavaHazardSpots.get(i).asLong();
+        tag.putLongArray("LavaHazards", lavaArr);
+
+        ListTag branchList = new ListTag();
+        for (String bk : completedBranches) {
+            CompoundTag bt = new CompoundTag();
+            bt.putString("Key", bk);
+            branchList.add(bt);
+        }
+        tag.put("CompletedBranches", branchList);
+
+        tag.putString("MiningStrategy", getMiningStrategy());
+        if (miningHubPos != null) tag.putLong("MiningHubPos", miningHubPos.asLong());
+        tag.putString("MiningAxis", getMiningAxis());
+        tag.putInt("MiningBranchIndex", miningBranchIndex);
+        tag.putInt("MiningBranchDepth", miningBranchDepth);
+        tag.putString("MiningExpTarget", getMiningExpeditionTarget());
+        tag.putInt("MiningExpCollected", miningExpeditionCollected);
+        tag.putInt("MiningCaveFails", miningCaveFailCount);
+        tag.putString("LastMiningReport", getLastMiningReport());
+
+        tag.putBoolean("IndependentMode", isIndependentMode());
+        ListTag indList = new ListTag();
+        for (String step : independentPlanSteps) {
+            CompoundTag st = new CompoundTag();
+            st.putString("Text", step);
+            indList.add(st);
+        }
+        tag.put("IndependentPlanSteps", indList);
+        tag.putString("IndependentCurrent", getIndependentCurrentStep());
+        tag.putString("IndependentLastDone", getIndependentLastCompleted());
+        tag.putInt("IndependentDoneCount", independentCompletedCount);
+        tag.putString("IndependentAiNote", getIndependentAiNote());
+        tag.putLong("LastIndependentAiPlanMs", lastIndependentAiPlanMs);
         return tag;
     }
 
@@ -1393,6 +1690,47 @@ public final class ZainSavedData extends SavedData {
                 if (!dId.isBlank()) data.recentDialogueIds.add(dId);
             }
         }
+        if (tag.contains("OwnerDeathPos")) data.ownerDeathPos = BlockPos.of(tag.getLong("OwnerDeathPos"));
+        if (tag.contains("OwnerDeathDimension")) data.ownerDeathDimension = tag.getString("OwnerDeathDimension");
+        if (tag.contains("OwnerDeathPending")) data.ownerDeathPending = tag.getBoolean("OwnerDeathPending");
+        if (tag.contains("PlaystylePreset")) data.setPlaystylePreset(tag.getString("PlaystylePreset"));
+
+        if (tag.contains("ExploredCaves")) {
+            for (long l : tag.getLongArray("ExploredCaves")) data.exploredCaves.add(BlockPos.of(l));
+        }
+        if (tag.contains("LavaHazards")) {
+            for (long l : tag.getLongArray("LavaHazards")) data.lavaHazardSpots.add(BlockPos.of(l));
+        }
+        if (tag.contains("CompletedBranches", Tag.TAG_LIST)) {
+            ListTag branchList = tag.getList("CompletedBranches", Tag.TAG_COMPOUND);
+            for (int i = 0; i < branchList.size(); i++) {
+                String bk = branchList.getCompound(i).getString("Key");
+                if (!bk.isBlank() && !data.completedBranches.contains(bk)) data.completedBranches.add(bk);
+            }
+        }
+        if (tag.contains("MiningStrategy")) data.miningStrategy = tag.getString("MiningStrategy");
+        if (tag.contains("MiningHubPos")) data.miningHubPos = BlockPos.of(tag.getLong("MiningHubPos"));
+        if (tag.contains("MiningAxis")) data.miningAxis = tag.getString("MiningAxis");
+        if (tag.contains("MiningBranchIndex")) data.miningBranchIndex = Math.max(0, tag.getInt("MiningBranchIndex"));
+        if (tag.contains("MiningBranchDepth")) data.miningBranchDepth = Math.max(0, tag.getInt("MiningBranchDepth"));
+        if (tag.contains("MiningExpTarget")) data.miningExpeditionTarget = tag.getString("MiningExpTarget");
+        if (tag.contains("MiningExpCollected")) data.miningExpeditionCollected = Math.max(0, tag.getInt("MiningExpCollected"));
+        if (tag.contains("MiningCaveFails")) data.miningCaveFailCount = Math.max(0, tag.getInt("MiningCaveFails"));
+        if (tag.contains("LastMiningReport")) data.lastMiningReport = tag.getString("LastMiningReport");
+
+        if (tag.contains("IndependentMode")) data.independentMode = tag.getBoolean("IndependentMode");
+        if (tag.contains("IndependentPlanSteps", Tag.TAG_LIST)) {
+            ListTag indList = tag.getList("IndependentPlanSteps", Tag.TAG_COMPOUND);
+            for (int i = 0; i < indList.size(); i++) {
+                String txt = indList.getCompound(i).getString("Text");
+                if (!txt.isBlank()) data.independentPlanSteps.add(txt);
+            }
+        }
+        if (tag.contains("IndependentCurrent")) data.independentCurrentStep = tag.getString("IndependentCurrent");
+        if (tag.contains("IndependentLastDone")) data.independentLastCompleted = tag.getString("IndependentLastDone");
+        if (tag.contains("IndependentDoneCount")) data.independentCompletedCount = Math.max(0, tag.getInt("IndependentDoneCount"));
+        if (tag.contains("IndependentAiNote")) data.independentAiNote = tag.getString("IndependentAiNote");
+        if (tag.contains("LastIndependentAiPlanMs")) data.lastIndependentAiPlanMs = tag.getLong("LastIndependentAiPlanMs");
         return data;
     }
 }

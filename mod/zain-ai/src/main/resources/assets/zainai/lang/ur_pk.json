@@ -48,5 +48,15 @@
   "msg.zainai.recalled": "زین آپ کی طرف آ رہا ہے!",
   "msg.zainai.summoned": "زین آپ کی دنیا میں شامل ہو گیا!",
   "msg.zainai.permission_needed": "بڑی تعمیر یا بلاکس توڑنے سے پہلے زین کو آپ کی اجازت درکار ہے۔ Build ٹیب کھولیں (Z) یا /zain plan approve لکھیں۔",
-  "msg.zainai.offline_fallback": "API آف لائن — مقامی کمانڈ موڈ استعمال ہو رہا ہے۔"
+  "msg.zainai.offline_fallback": "API آف لائن — مقامی کمانڈ موڈ استعمال ہو رہا ہے۔",
+  "advancements.zainai.root.title": "ایک نیا ساتھی",
+  "advancements.zainai.root.desc": "زین اے آئی کے ساتھ اپنا سفر شروع کریں",
+  "advancements.zainai.best_friends.title": "پکے دوست",
+  "advancements.zainai.best_friends.desc": "زین کے ساتھ دوستی 95 سے اوپر لے جائیں",
+  "advancements.zainai.first_build.title": "ماہر معمار",
+  "advancements.zainai.first_build.desc": "زین کے ساتھ پہلی تعمیر مکمل کریں",
+  "advancements.zainai.day_100.title": "100 دن ساتھ",
+  "advancements.zainai.day_100.desc": "زین کے ساتھ 100 مائن کرافٹ دن گزاریں",
+  "advancements.zainai.dragon_slayers.title": "ڈریگن فاتحین",
+  "advancements.zainai.dragon_slayers.desc": "زین کے ساتھ اینڈر ڈریگن کو شکست دیں"
 }

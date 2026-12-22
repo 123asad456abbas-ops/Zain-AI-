@@ -48,5 +48,15 @@
   "msg.zainai.recalled": "Zain is heading back to you!",
   "msg.zainai.summoned": "Zain joined your world!",
   "msg.zainai.permission_needed": "Zain needs your permission before building or clearing blocks. Open the Build tab (Z) or run /zain plan approve.",
-  "msg.zainai.offline_fallback": "API offline — using local command mode."
+  "msg.zainai.offline_fallback": "API offline — using local command mode.",
+  "advancements.zainai.root.title": "A New Partner",
+  "advancements.zainai.root.desc": "Begin your survival journey with Zain AI",
+  "advancements.zainai.best_friends.title": "Best Friends",
+  "advancements.zainai.best_friends.desc": "Reach 95+ friendship with Zain",
+  "advancements.zainai.first_build.title": "Master Builders",
+  "advancements.zainai.first_build.desc": "Complete your first build with Zain",
+  "advancements.zainai.day_100.title": "100 Days Together",
+  "advancements.zainai.day_100.desc": "Survive 100 Minecraft days alongside Zain",
+  "advancements.zainai.dragon_slayers.title": "Dragon Slayers",
+  "advancements.zainai.dragon_slayers.desc": "Defeat the Ender Dragon together with Zain"
 }

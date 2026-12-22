@@ -201,6 +201,26 @@ public final class ZainProgressionHelper {
             );
             zain.syncSnapshotToOwner();
         }
+        if ("ender_dragon".equals(bossId) && owner != null) {
+            grantAdvancement(owner, "dragon_slayers");
+        }
+    }
+
+    /**
+     * Safely awards a custom Zain AI advancement if loaded on the server.
+     */
+    public static void grantAdvancement(ServerPlayer player, String advancementName) {
+        if (player == null || advancementName == null || advancementName.isBlank()) return;
+        if (player.getServer() == null) return;
+        net.minecraft.resources.ResourceLocation id =
+            new net.minecraft.resources.ResourceLocation(com.zainai.ZainAiMod.MOD_ID, advancementName);
+        net.minecraft.advancements.Advancement adv = player.getServer().getAdvancements().getAdvancement(id);
+        if (adv == null) return;
+        net.minecraft.advancements.AdvancementProgress prog = player.getAdvancements().getOrStartProgress(adv);
+        if (prog.isDone()) return;
+        for (String criterion : prog.getRemainingCriteria()) {
+            player.getAdvancements().award(adv, criterion);
+        }
     }
 
     public static String getRecoverySummary(ZainSavedData data) {

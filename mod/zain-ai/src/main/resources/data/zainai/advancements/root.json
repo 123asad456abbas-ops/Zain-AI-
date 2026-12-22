@@ -1,0 +1,23 @@
+{
+  "display": {
+    "icon": {
+      "item": "zainai:companion_horn"
+    },
+    "title": {
+      "translate": "advancements.zainai.root.title"
+    },
+    "description": {
+      "translate": "advancements.zainai.root.desc"
+    },
+    "background": "minecraft:textures/gui/advancements/backgrounds/adventure.png",
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": false,
+    "hidden": false
+  },
+  "criteria": {
+    "joined": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

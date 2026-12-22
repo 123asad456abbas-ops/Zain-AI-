@@ -51,6 +51,18 @@ public final class ClientZainCache {
     public static String inventorySummary = "empty";
     public static BuildPlan activeBuildPlan = null;
     public static String languagePreference = "roman_urdu";
+    public static boolean hasZainLocation = false;
+    public static double zainX = 0.0;
+    public static double zainY = 0.0;
+    public static double zainZ = 0.0;
+    public static String zainDimension = "minecraft:overworld";
+    public static int zainEntityId = -1;
+    public static boolean hasOwnerDeathPos = false;
+    public static int ownerDeathX = 0;
+    public static int ownerDeathY = 0;
+    public static int ownerDeathZ = 0;
+    public static String ownerDeathDimension = "minecraft:overworld";
+    public static String playstylePreset = "balanced";
 
     public static final List<ChatLine> chatLog = new CopyOnWriteArrayList<>();
     public static final List<Path> selectedMediaFiles = new CopyOnWriteArrayList<>();
@@ -137,6 +149,18 @@ public final class ClientZainCache {
         if (pkt.languagePreference != null && !pkt.languagePreference.isBlank()) {
             languagePreference = pkt.languagePreference;
         }
+        hasZainLocation = pkt.hasZainLocation;
+        zainX = pkt.zainX;
+        zainY = pkt.zainY;
+        zainZ = pkt.zainZ;
+        zainDimension = pkt.zainDimension == null ? "minecraft:overworld" : pkt.zainDimension;
+        zainEntityId = pkt.zainEntityId;
+        hasOwnerDeathPos = pkt.hasOwnerDeathPos;
+        ownerDeathX = pkt.ownerDeathX;
+        ownerDeathY = pkt.ownerDeathY;
+        ownerDeathZ = pkt.ownerDeathZ;
+        ownerDeathDimension = pkt.ownerDeathDimension == null ? "minecraft:overworld" : pkt.ownerDeathDimension;
+        playstylePreset = pkt.playstylePreset == null ? "balanced" : pkt.playstylePreset;
         maybePushLiveContextUpdate();
     }
 

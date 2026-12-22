@@ -51,12 +51,13 @@ public class ZainAutonomousBrainGoal extends Goal {
     @Override
     public void tick() {
         if (!(zain.level() instanceof ServerLevel sl)) return;
-        int interval = Math.max(40, ZainConfig.COMMON.brainDecisionIntervalTicks.get());
+        ZainSavedData data = ZainSavedData.get(sl);
+        boolean isIndependent = data.isIndependentMode();
+        int interval = isIndependent ? 20 : Math.max(40, ZainConfig.COMMON.brainDecisionIntervalTicks.get());
         if (--decisionTicker > 0) return;
         decisionTicker = interval;
 
         long gameTime = sl.getGameTime();
-        ZainSavedData data = ZainSavedData.get(sl);
         ServerPlayer owner = zain.getOwnerPlayer();
 
         // Priority 1: Respect direct owner commands, behaviour mode & pending chest/delivery requests
@@ -65,8 +66,8 @@ public class ZainAutonomousBrainGoal extends Goal {
         if (zain.isOwnerCommandActive(gameTime)) return;
         if (zain.getZainState() == ZainState.STAY || zain.getZainState() == ZainState.RETURN_TO_PLAYER) return;
 
-        // Respect optional setting for working independently when owner is far away
-        if (owner != null && !ZainConfig.COMMON.independentAwayFromOwner.get() && zain.distanceTo(owner) > 28.0f) {
+        // Respect optional setting for working independently when owner is far away (Independent Mode always continues)
+        if (!isIndependent && owner != null && !ZainConfig.COMMON.independentAwayFromOwner.get() && zain.distanceTo(owner) > 28.0f) {
             return;
         }
 
@@ -113,6 +114,13 @@ public class ZainAutonomousBrainGoal extends Goal {
             return;
         }
 
+        // INDEPENDENT MODE fast-path: immediately evaluate & execute next batched step of his self-plan!
+        if (isIndependent) {
+            if (ZainIndependentPlanner.executeNextStep(zain, sl, data, owner, gameTime)) {
+                return;
+            }
+        }
+
         // Evaluate dynamic daily routine & live owner teamwork signals
         ZainTeamworkCoordinator.TeamworkSignal team = ZainTeamworkCoordinator.evaluateOwnerActivity(zain, sl, owner);
         if (team.activity() == ZainTeamworkCoordinator.OwnerActivity.COMBAT_DANGER) {
@@ -154,20 +162,21 @@ public class ZainAutonomousBrainGoal extends Goal {
         }
         ZainRoutineScheduler.ScheduleDecision routine = ZainRoutineScheduler.evaluateBestActivity(zain, sl, data, owner);
 
-        // Evaluate full survival situation
+        // Evaluate full survival situation (adjusted gently by active playstyle preset)
+        String preset = data.getPlaystylePreset();
         SimpleContainer inv = zain.getBackpack();
         int food = ZainResourcePlanner.countAllFood(inv);
-        int minFood = ZainConfig.COMMON.minFoodTarget.get();
+        int minFood = ZainConfig.COMMON.minFoodTarget.get() + ("fighter".equals(preset) ? 4 : 0);
         int woodVal = ZainResourcePlanner.countAllWoodValue(inv);
-        int minWood = ZainConfig.COMMON.minWoodTarget.get();
+        int minWood = ZainConfig.COMMON.minWoodTarget.get() + ("builder".equals(preset) ? 12 : 0);
         int cobble = ZainResourcePlanner.countCobbleAndStone(inv);
-        int minCobble = ZainConfig.COMMON.minCobbleTarget.get();
+        int minCobble = ZainConfig.COMMON.minCobbleTarget.get() + ("builder".equals(preset) ? 20 : 0);
         int torches = ZainResourcePlanner.countTorches(inv);
-        int minTorches = ZainConfig.COMMON.minTorchTarget.get();
+        int minTorches = ZainConfig.COMMON.minTorchTarget.get() + ("builder".equals(preset) ? 4 : 0);
         int fuel = ZainResourcePlanner.countFuel(inv);
         int minCoal = ZainConfig.COMMON.minCoalTarget.get();
         int iron = ZainResourcePlanner.countIron(inv);
-        int minIron = ZainConfig.COMMON.minIronTarget.get();
+        int minIron = ZainConfig.COMMON.minIronTarget.get() + ("fighter".equals(preset) ? 6 : 0);
         int lowDur = ZainConfig.COMMON.lowToolDurabilityThreshold.get();
         int filledSlots = ZainInventoryManager.countFilledSlots(inv);
         long dayTime = sl.getDayTime() % 24000L;
@@ -388,7 +397,7 @@ public class ZainAutonomousBrainGoal extends Goal {
         if (campObj != null && !campObj.needsApproval() && !campObj.mineSuggestion().isEmpty()
             && campObj.targetCount() > 0
             && !isGoalExhausted(data, sl, "mine:" + campObj.mineSuggestion(), gameTime)
-            && data.getBehaviourMode() == ZainBehaviourMode.AUTONOMOUS) {
+            && (data.getBehaviourMode() == ZainBehaviourMode.AUTONOMOUS || data.getBehaviourMode() == ZainBehaviourMode.INDEPENDENT)) {
             dispatchMine(data, sl, campObj.mineSuggestion(), Math.min(12, campObj.targetCount()),
                 campObj.goalKey(), "Campaign (Day " + worldDay + "): " + campObj.label(), gameTime);
             return;

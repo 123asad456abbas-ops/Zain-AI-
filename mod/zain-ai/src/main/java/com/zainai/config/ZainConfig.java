@@ -199,6 +199,7 @@ public final class ZainConfig {
     public static final class Client {
         public final ForgeConfigSpec.BooleanValue autoConnectVoiceOnOpen;
         public final ForgeConfigSpec.BooleanValue showHudStatusChip;
+        public final ForgeConfigSpec.BooleanValue showZainLocatorBar;
         public final ForgeConfigSpec.DoubleValue outputVolume;
         public final ForgeConfigSpec.IntValue voiceInputThresholdRms;
         public final ForgeConfigSpec.ConfigValue<String> selectedMicDevice;
@@ -227,6 +228,9 @@ public final class ZainConfig {
             showHudStatusChip = builder
                 .comment("Show compact corner indicator when microphone is live or permission is pending.")
                 .define("showHudStatusChip", true);
+            showZainLocatorBar = builder
+                .comment("Show Minecraft Locator Bar-style directional dot for Zain (and death waypoint) on the XP bar.")
+                .define("showZainLocatorBar", true);
             builder.pop();
         }
     }

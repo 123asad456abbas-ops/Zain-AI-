@@ -1,0 +1,23 @@
+{
+  "parent": "zainai:root",
+  "display": {
+    "icon": {
+      "item": "minecraft:clock"
+    },
+    "title": {
+      "translate": "advancements.zainai.day_100.title"
+    },
+    "description": {
+      "translate": "advancements.zainai.day_100.desc"
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "day_100": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

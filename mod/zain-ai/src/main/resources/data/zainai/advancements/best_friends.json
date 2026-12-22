@@ -1,0 +1,23 @@
+{
+  "parent": "zainai:root",
+  "display": {
+    "icon": {
+      "item": "minecraft:golden_apple"
+    },
+    "title": {
+      "translate": "advancements.zainai.best_friends.title"
+    },
+    "description": {
+      "translate": "advancements.zainai.best_friends.desc"
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "friendship_95": {
+      "trigger": "minecraft:impossible"
+    }
+  }
+}

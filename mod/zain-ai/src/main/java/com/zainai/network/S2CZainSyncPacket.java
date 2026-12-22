@@ -38,6 +38,18 @@ public final class S2CZainSyncPacket {
     public final List<String> personalGoals;
     public final String languagePreference;
     public final List<String> landmarks;
+    public final boolean hasZainLocation;
+    public final double zainX;
+    public final double zainY;
+    public final double zainZ;
+    public final String zainDimension;
+    public final int zainEntityId;
+    public final boolean hasOwnerDeathPos;
+    public final int ownerDeathX;
+    public final int ownerDeathY;
+    public final int ownerDeathZ;
+    public final String ownerDeathDimension;
+    public final String playstylePreset;
 
     public S2CZainSyncPacket(
         ZainState state,
@@ -54,7 +66,19 @@ public final class S2CZainSyncPacket {
         BuildPlan activeBuildPlan,
         List<String> personalGoals,
         String languagePreference,
-        List<String> landmarks
+        List<String> landmarks,
+        boolean hasZainLocation,
+        double zainX,
+        double zainY,
+        double zainZ,
+        String zainDimension,
+        int zainEntityId,
+        boolean hasOwnerDeathPos,
+        int ownerDeathX,
+        int ownerDeathY,
+        int ownerDeathZ,
+        String ownerDeathDimension,
+        String playstylePreset
     ) {
         this.state = state;
         this.mood = mood;
@@ -71,6 +95,18 @@ public final class S2CZainSyncPacket {
         this.personalGoals = personalGoals;
         this.languagePreference = languagePreference == null || languagePreference.isBlank() ? "roman_urdu" : languagePreference;
         this.landmarks = landmarks == null ? List.of() : landmarks;
+        this.hasZainLocation = hasZainLocation;
+        this.zainX = zainX;
+        this.zainY = zainY;
+        this.zainZ = zainZ;
+        this.zainDimension = zainDimension == null || zainDimension.isBlank() ? "minecraft:overworld" : zainDimension;
+        this.zainEntityId = zainEntityId;
+        this.hasOwnerDeathPos = hasOwnerDeathPos;
+        this.ownerDeathX = ownerDeathX;
+        this.ownerDeathY = ownerDeathY;
+        this.ownerDeathZ = ownerDeathZ;
+        this.ownerDeathDimension = ownerDeathDimension == null || ownerDeathDimension.isBlank() ? "minecraft:overworld" : ownerDeathDimension;
+        this.playstylePreset = playstylePreset == null || playstylePreset.isBlank() ? "balanced" : playstylePreset;
     }
 
     public static S2CZainSyncPacket fromEntity(ZainEntity zain, ZainSavedData data) {
@@ -79,6 +115,8 @@ public final class S2CZainSyncPacket {
         List<MemoryEntry> recent = new ArrayList<>(all.subList(from, all.size()));
         List<String> landmarkList = new ArrayList<>();
         data.getLandmarks().forEach((name, pos) -> landmarkList.add(name + " (" + pos.toShortString() + ")"));
+        net.minecraft.core.BlockPos deathPos = data.getOwnerDeathPos();
+        boolean hasDeath = data.isOwnerDeathPending() && deathPos != null;
         return new S2CZainSyncPacket(
             zain.getZainState(),
             zain.getMood(),
@@ -94,7 +132,19 @@ public final class S2CZainSyncPacket {
             data.getActiveBuildPlan(),
             new ArrayList<>(data.getPersonalGoals()),
             data.getLanguagePreference(),
-            landmarkList
+            landmarkList,
+            zain.isAlive(),
+            zain.getX(),
+            zain.getY(),
+            zain.getZ(),
+            zain.level().dimension().location().toString(),
+            zain.getId(),
+            hasDeath,
+            hasDeath ? deathPos.getX() : 0,
+            hasDeath ? deathPos.getY() : 0,
+            hasDeath ? deathPos.getZ() : 0,
+            data.getOwnerDeathDimension(),
+            data.getPlaystylePreset()
         );
     }
 
@@ -118,6 +168,18 @@ public final class S2CZainSyncPacket {
         buf.writeUtf(msg.languagePreference, 32);
         buf.writeVarInt(msg.landmarks.size());
         for (String lm : msg.landmarks) buf.writeUtf(lm, 96);
+        buf.writeBoolean(msg.hasZainLocation);
+        buf.writeDouble(msg.zainX);
+        buf.writeDouble(msg.zainY);
+        buf.writeDouble(msg.zainZ);
+        buf.writeUtf(msg.zainDimension, 64);
+        buf.writeVarInt(msg.zainEntityId);
+        buf.writeBoolean(msg.hasOwnerDeathPos);
+        buf.writeVarInt(msg.ownerDeathX);
+        buf.writeVarInt(msg.ownerDeathY);
+        buf.writeVarInt(msg.ownerDeathZ);
+        buf.writeUtf(msg.ownerDeathDimension, 64);
+        buf.writeUtf(msg.playstylePreset, 24);
     }
 
     public static S2CZainSyncPacket decode(FriendlyByteBuf buf) {
@@ -143,7 +205,22 @@ public final class S2CZainSyncPacket {
         int lmCount = buf.readVarInt();
         List<String> landmarks = new ArrayList<>(lmCount);
         for (int i = 0; i < lmCount; i++) landmarks.add(buf.readUtf(96));
-        return new S2CZainSyncPacket(state, mood, auto, task, hp, maxHp, food, friendship, skills, memories, inv, plan, goals, lang, landmarks);
+        boolean hasLoc = buf.readBoolean();
+        double zx = buf.readDouble();
+        double zy = buf.readDouble();
+        double zz = buf.readDouble();
+        String zDim = buf.readUtf(64);
+        int zId = buf.readVarInt();
+        boolean hasDeath = buf.readBoolean();
+        int dx = buf.readVarInt();
+        int dy = buf.readVarInt();
+        int dz = buf.readVarInt();
+        String dDim = buf.readUtf(64);
+        String preset = buf.readUtf(24);
+        return new S2CZainSyncPacket(
+            state, mood, auto, task, hp, maxHp, food, friendship, skills, memories, inv, plan, goals, lang, landmarks,
+            hasLoc, zx, zy, zz, zDim, zId, hasDeath, dx, dy, dz, dDim, preset
+        );
     }
 
     public static void handle(S2CZainSyncPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {

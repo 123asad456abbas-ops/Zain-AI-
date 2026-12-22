@@ -54,7 +54,21 @@ public final class ZainCommands {
                 }
                 return 1;
             }))
-            .then(Commands.literal("follow").executes(ctx -> setMode(ctx.getSource(), ZainState.FOLLOW)))
+            .then(Commands.literal("follow").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                if (data.isIndependentMode()) {
+                    ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                    if (zain != null) {
+                        com.zainai.entity.ai.ZainIndependentPlanner.stopIndependentMode(zain, player.serverLevel(), data, true);
+                    } else {
+                        data.setIndependentMode(false);
+                    }
+                    ctx.getSource().sendSuccess(() -> Component.literal("Stopped Independent Mode — Zain is following you now."), false);
+                    return 1;
+                }
+                return setMode(ctx.getSource(), ZainState.FOLLOW);
+            }))
             .then(Commands.literal("stay").executes(ctx -> setMode(ctx.getSource(), ZainState.STAY)))
             .then(Commands.literal("explore").executes(ctx -> setMode(ctx.getSource(), ZainState.EXPLORE)))
             .then(Commands.literal("farm").executes(ctx -> setMode(ctx.getSource(), ZainState.FARM)))
@@ -510,9 +524,135 @@ public final class ZainCommands {
                     ctx.getSource().sendSuccess(() -> Component.literal("Zain remembered promise: " + text), false);
                     return 1;
                 })))
+            .then(Commands.literal("locate").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                if (zain == null || !zain.isAlive()) {
+                    ctx.getSource().sendFailure(Component.literal("Zain is not currently active in a loaded chunk."));
+                    return 0;
+                }
+                String zDim = zain.level().dimension().location().toString();
+                String pDim = player.level().dimension().location().toString();
+                String dimLabel = ZainEntity.formatDimensionName(zDim);
+                String posStr = zain.blockPosition().toShortString();
+                if (zDim.equals(pDim)) {
+                    int dist = (int) Math.round(zain.distanceTo(player));
+                    ctx.getSource().sendSuccess(() -> Component.literal(
+                        "Zain is at " + posStr + " [" + dimLabel + "] (" + dist + "m away) — shown as a dot on your XP bar!"
+                    ), false);
+                } else {
+                    ctx.getSource().sendSuccess(() -> Component.literal(
+                        "Zain is in " + dimLabel + " at " + posStr + " (purple badge on your XP bar)."
+                    ), false);
+                }
+                zain.syncSnapshotToOwner();
+                return 1;
+            }))
+            .then(Commands.literal("death")
+                .executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                    net.minecraft.core.BlockPos dp = data.getOwnerDeathPos();
+                    if (!data.isOwnerDeathPending() || dp == null) {
+                        ctx.getSource().sendSuccess(() -> Component.literal("No active death waypoint saved."), false);
+                        return 1;
+                    }
+                    String dim = ZainEntity.formatDimensionName(data.getOwnerDeathDimension());
+                    boolean sameDim = player.level().dimension().location().toString().equals(data.getOwnerDeathDimension());
+                    String distPart = sameDim
+                        ? " (" + (int) Math.round(Math.sqrt(player.blockPosition().distSqr(dp))) + "m away)"
+                        : "";
+                    ctx.getSource().sendSuccess(() -> Component.literal(
+                        "Death waypoint: " + dp.toShortString() + " [" + dim + "]" + distPart + " — red dot on XP bar. Clear: /zain death clear"
+                    ), false);
+                    return 1;
+                })
+                .then(Commands.literal("clear").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainSavedData.get(player.serverLevel()).clearOwnerDeathWaypoint();
+                    ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                    if (zain != null) zain.syncSnapshotToOwner();
+                    ctx.getSource().sendSuccess(() -> Component.literal("Cleared death waypoint."), false);
+                    return 1;
+                })))
+            .then(Commands.literal("preset")
+                .executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    String cur = ZainSavedData.get(player.serverLevel()).getPlaystylePreset();
+                    ctx.getSource().sendSuccess(() -> Component.literal(
+                        "Zain playstyle preset: " + cur + " (options: balanced, builder, fighter)"
+                    ), false);
+                    return 1;
+                })
+                .then(Commands.argument("name", StringArgumentType.word()).executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    String requested = StringArgumentType.getString(ctx, "name").trim().toLowerCase();
+                    if (!"balanced".equals(requested) && !"builder".equals(requested) && !"fighter".equals(requested)) {
+                        ctx.getSource().sendFailure(Component.literal("Valid presets: balanced, builder, fighter"));
+                        return 0;
+                    }
+                    ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                    data.setPlaystylePreset(requested);
+                    ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                    if (zain != null) {
+                        if ("fighter".equals(requested)) {
+                            zain.setProtectMode(true);
+                            zain.setMood(ZainMood.FOCUSED);
+                        } else if ("builder".equals(requested)) {
+                            zain.setMood(ZainMood.CHEERFUL);
+                        }
+                        zain.syncSnapshotToOwner();
+                    }
+                    ctx.getSource().sendSuccess(() -> Component.literal(
+                        "Zain preset set to: " + requested + (
+                            "builder".equals(requested) ? " (extra wood, stone & torches)"
+                            : "fighter".equals(requested) ? " (extra food, iron & protect mode ON)"
+                            : " (balanced survival)"
+                        )
+                    ), false);
+                    return 1;
+                })))
+            .then(Commands.literal("mining").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                String msg = com.zainai.entity.ai.ZainMiningPlanner.buildMiningStatusSummary(zain, player.serverLevel(), data);
+                ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                return 1;
+            }))
+            .then(Commands.literal("independent")
+                .executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                    ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
+                    if (zain == null) return 0;
+                    com.zainai.entity.ai.ZainIndependentPlanner.startIndependentMode(zain, player.serverLevel(), data, player);
+                    ctx.getSource().sendSuccess(() -> Component.literal("Zain Independent Mode: ON — planning & executing survival autonomously!"), false);
+                    return 1;
+                })
+                .then(Commands.literal("stop").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                    ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                    if (zain != null) {
+                        com.zainai.entity.ai.ZainIndependentPlanner.stopIndependentMode(zain, player.serverLevel(), data, false);
+                    } else {
+                        data.setIndependentMode(false);
+                    }
+                    ctx.getSource().sendSuccess(() -> Component.literal("Zain Independent Mode stopped safely."), false);
+                    return 1;
+                }))
+                .then(Commands.literal("status").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                    ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                    String msg = com.zainai.entity.ai.ZainIndependentPlanner.buildStatusSummary(zain, player.serverLevel(), data);
+                    ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                    return 1;
+                })))
             .then(Commands.literal("help").executes(ctx -> {
                 ctx.getSource().sendSuccess(() -> Component.literal(
-                    "Zain commands: /zain summon|recall|follow|stay|explore|farm|mine <target>|collect <res> <n>|give <item> [n]|drop <item> [n]|fetch <item> [n]|store|equip|build <type>|plan approve|cancel|attack [mob]|protect|sethome|home|homes|chests|inv|mode <behaviour>|auto <bool>|life|diary|promise <text>|promise done <kw>|goals|economy|routine|team|campaign|report|boss <name>|recovery|approve|deny|pause|status|config"
+                    "Zain commands: /zain independent [stop|status]|locate|death [clear]|preset [balanced|builder|fighter]|mining|summon|recall|follow|stay|explore|farm|mine <target>|collect <res> <n>|give <item> [n]|drop <item> [n]|fetch <item> [n]|store|equip|build <type>|plan approve|cancel|attack [mob]|protect|sethome|home|homes|chests|inv|mode <behaviour>|auto <bool>|life|diary|promise <text>|promise done <kw>|goals|economy|routine|team|campaign|report|boss <name>|recovery|approve|deny|pause|status|config"
                 ), false);
                 return 1;
             }))

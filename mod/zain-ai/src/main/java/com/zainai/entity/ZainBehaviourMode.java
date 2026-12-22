@@ -7,7 +7,8 @@ package com.zainai.entity;
 public enum ZainBehaviourMode {
     COMPANION("Companion Mode", "Follows closely, defends you, and handles urgent self-survival."),
     AUTONOMOUS("Autonomous Survival", "Independently manages survival, economy, base chores, and 1000-day goals."),
-    TEAM_ADVENTURE("Team Adventure", "Coordinates shared exploration, building, gathering, and boss campaigns with you.");
+    TEAM_ADVENTURE("Team Adventure", "Coordinates shared exploration, building, gathering, and boss campaigns with you."),
+    INDEPENDENT("Independent Mode", "Self-plans and executes his entire survival life efficiently without waiting for commands.");
 
     private final String label;
     private final String description;
@@ -26,7 +27,7 @@ public enum ZainBehaviourMode {
     }
 
     public boolean allowsIndependentErrands() {
-        return this == AUTONOMOUS || this == TEAM_ADVENTURE;
+        return this == AUTONOMOUS || this == TEAM_ADVENTURE || this == INDEPENDENT;
     }
 
     public static ZainBehaviourMode fromString(String raw) {
@@ -35,6 +36,7 @@ public enum ZainBehaviourMode {
         return switch (lower) {
             case "companion", "follow", "buddy", "partner" -> COMPANION;
             case "team", "team_adventure", "adventure", "coop", "co_op" -> TEAM_ADVENTURE;
+            case "independent", "solo", "self", "free", "pro" -> INDEPENDENT;
             default -> AUTONOMOUS;
         };
     }

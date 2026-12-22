@@ -41,6 +41,12 @@ public class ZainFollowPlayerGoal extends Goal {
     public boolean canUse() {
         ZainState state = zain.getZainState();
         if (state != ZainState.FOLLOW && state != ZainState.RETURN_TO_PLAYER) return false;
+        if (state == ZainState.FOLLOW
+            && zain.getBehaviourMode() == com.zainai.entity.ZainBehaviourMode.INDEPENDENT
+            && zain.level() instanceof ServerLevel sl
+            && !zain.isOwnerCommandActive(sl.getGameTime())) {
+            return false;
+        }
         this.owner = zain.getOwnerPlayer();
         if (owner == null || owner.isSpectator() || !owner.isAlive()) return false;
         if (zain.getVehicle() instanceof Boat || owner.getVehicle() instanceof Boat) return true;
@@ -53,6 +59,12 @@ public class ZainFollowPlayerGoal extends Goal {
         if (owner == null || !owner.isAlive()) return false;
         ZainState state = zain.getZainState();
         if (state != ZainState.FOLLOW && state != ZainState.RETURN_TO_PLAYER) return false;
+        if (state == ZainState.FOLLOW
+            && zain.getBehaviourMode() == com.zainai.entity.ZainBehaviourMode.INDEPENDENT
+            && zain.level() instanceof ServerLevel sl
+            && !zain.isOwnerCommandActive(sl.getGameTime())) {
+            return false;
+        }
         if (zain.getVehicle() instanceof Boat || owner.getVehicle() instanceof Boat) return true;
         return zain.distanceTo(owner) > Math.max(2, ZainConfig.COMMON.followDistanceBlocks.get() - 1);
     }
