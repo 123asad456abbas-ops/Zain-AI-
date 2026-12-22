@@ -183,7 +183,7 @@ public final class ZainHudOverlay implements IGuiOverlay {
     private int pickZainDotColor(boolean sameDim) {
         if (!sameDim) return 0xFFC084FC; // Purple for another dimension
         float maxHp = Math.max(1.0F, ClientZainCache.maxHealth);
-        if (ClientZainCache.health / maxHp < 0.35F || ClientZainCache.state == ZainState.COMBAT) {
+        if (ClientZainCache.health / maxHp < 0.35F || ClientZainCache.state == ZainState.FIGHT) {
             return 0xFFEF4444; // Red: low HP or combat
         }
         if (ClientZainCache.state == ZainState.MINE
