@@ -47,7 +47,7 @@ public final class ZainMiningPlanner {
     private ZainMiningPlanner() {}
 
     /**
-     * Authentic Minecraft 1.20.1 ore-generation depths and minimum pickaxe tiers.
+     * Authentic Minecraft 1.20.1 ore-generation optimal depths, full spawn ranges, and minimum pickaxe tiers.
      * Tiers: 0=hand, 1=wood/gold, 2=stone, 3=iron, 4=diamond, 5=netherite.
      */
     public static MiningSpec getSpec(String rawTarget) {
@@ -56,31 +56,31 @@ public final class ZainMiningPlanner {
             return new MiningSpec("ancient_debris", 15, 8, 22, 4, false, true, false);
         }
         if (q.contains("quartz")) {
-            return new MiningSpec("quartz", 40, 10, 110, 1, true, true, false);
+            return new MiningSpec("quartz", 45, 10, 117, 1, true, true, false);
         }
         if (q.contains("diamond") || q.contains("ہیرا")) {
-            return new MiningSpec("diamond", -58, -62, -48, 3, false, false, false);
+            return new MiningSpec("diamond", -58, -64, 15, 3, false, false, false);
         }
         if (q.contains("redstone")) {
-            return new MiningSpec("redstone", -58, -62, -45, 3, false, false, false);
+            return new MiningSpec("redstone", -59, -64, 15, 3, false, false, false);
         }
         if (q.contains("lapis")) {
-            return new MiningSpec("lapis", 0, -16, 16, 2, true, false, false);
+            return new MiningSpec("lapis", 0, -64, 64, 2, false, false, false);
         }
         if (q.contains("gold") || q.contains("سونا")) {
-            return new MiningSpec("gold", -16, -32, 32, 3, true, false, false);
+            return new MiningSpec("gold", -16, -64, 32, 3, false, false, false);
         }
         if (q.contains("emerald")) {
-            return new MiningSpec("emerald", 64, 16, 140, 3, true, false, false);
+            return new MiningSpec("emerald", 100, -16, 320, 3, true, false, false);
         }
         if (q.contains("copper")) {
-            return new MiningSpec("copper", 48, 0, 96, 2, true, false, false);
+            return new MiningSpec("copper", 48, -16, 112, 2, true, false, false);
         }
         if (q.contains("iron") || q.contains("لوہا")) {
-            return new MiningSpec("iron", 16, -16, 56, 2, true, false, false);
+            return new MiningSpec("iron", 16, -64, 72, 2, true, false, false);
         }
         if (q.contains("coal") || q.contains("کوئلہ")) {
-            return new MiningSpec("coal", 48, 0, 128, 1, true, false, false);
+            return new MiningSpec("coal", 48, 0, 320, 1, true, false, false);
         }
         if (q.contains("wood") || q.contains("log") || q.contains("tree") || q.contains("لکڑی")
             || q.contains("dirt") || q.contains("grass") || q.contains("mitti")
@@ -89,6 +89,18 @@ public final class ZainMiningPlanner {
             return new MiningSpec(q, 64, -64, 320, 0, false, false, true);
         }
         return new MiningSpec(q, 16, -58, 64, 2, true, false, false);
+    }
+
+    /** Human-readable Minecraft 1.20.1 ore depth table for chat and planning. */
+    public static String getOreDepthSummary(MiningSpec spec) {
+        if (spec == null || spec.surfaceResource()) return "surface";
+        return "best Y=" + spec.targetY() + " (range Y=" + spec.minY() + " to " + spec.maxY() + ")";
+    }
+
+    public static String getAllOreDepthsGuide() {
+        return "MC 1.20.1 Best Ore Y-Levels: Coal=96/48, Copper=48, Iron=16 (mountains 232), "
+            + "Lapis=0, Gold=-16 (Badlands 32-256), Emerald=232 (mountains), "
+            + "Diamond=-58, Redstone=-59, Nether Quartz=45, Ancient Debris=15 (Nether).";
     }
 
     /**
@@ -145,31 +157,53 @@ public final class ZainMiningPlanner {
         int currentY = zain.blockPosition().getY();
         int caveFails = data.getMiningCaveFailCount();
 
-        // If we already have an active branch hub near our Y-level for the same target, resume cleanly!
+        // Resume active branch hub ONLY if it matches this ore's optimal depth band and Zain is already down there
         BlockPos hub = data.getMiningHubPos();
         if (hub != null && spec.resourceKey().equalsIgnoreCase(data.getMiningExpeditionTarget())
-            && Math.abs(hub.getY() - spec.targetY()) <= 10
+            && Math.abs(hub.getY() - spec.targetY()) <= 8
+            && Math.abs(currentY - hub.getY()) <= 10
             && zain.blockPosition().distSqr(hub) <= 64.0 * 64.0) {
             return Strategy.BRANCH_MINE;
         }
 
-        // Coal, iron, copper, emerald, lapis, gold prefer real cave exploration first until caves fail twice
-        if (spec.preferCavesFirst() && caveFails < 2) {
-            return Strategy.CAVE_EXPLORE;
-        }
+        boolean isDeepOre = "diamond".equals(spec.resourceKey())
+            || "redstone".equals(spec.resourceKey())
+            || "lapis".equals(spec.resourceKey())
+            || "gold".equals(spec.resourceKey());
 
-        // Already at the right ore-generation depth? Use organized parallel branch mining!
-        if (currentY >= spec.minY() && currentY <= spec.maxY()) {
+        // Deep ores: ALWAYS staircase straight down to optimal Y-level if too high up!
+        if (isDeepOre) {
+            if (Math.abs(currentY - spec.targetY()) <= 6) {
+                return Strategy.BRANCH_MINE;
+            }
+            if (currentY > spec.targetY() + 6) {
+                return Strategy.STAIRCASE_DOWN;
+            }
             return Strategy.BRANCH_MINE;
         }
 
-        // For deep ores (diamonds/redstone) try deep caves first if cave fail count is 0, else staircase straight to optimal Y
-        if (("diamond".equals(spec.resourceKey()) || "redstone".equals(spec.resourceKey()))
-            && caveFails == 0 && ZainOreVisibility.findNearbyCaveOpening(level, zain, data, 18) != null) {
-            return Strategy.CAVE_EXPLORE;
+        // Iron: if high on the surface and no nearby cave opening (or cave already tried), staircase down to Y=16!
+        if ("iron".equals(spec.resourceKey())) {
+            if (currentY <= spec.targetY() + 6 && currentY >= spec.targetY() - 10) {
+                return Strategy.BRANCH_MINE;
+            }
+            if (caveFails < 1 && ZainOreVisibility.findNearbyCaveOpening(level, zain, data, 18) != null && currentY <= 68) {
+                return Strategy.CAVE_EXPLORE;
+            }
+            if (currentY > spec.targetY() + 6) {
+                return Strategy.STAIRCASE_DOWN;
+            }
+            return Strategy.BRANCH_MINE;
         }
 
-        if (currentY > spec.maxY()) {
+        // Coal, copper, emerald prefer caves/mountains first until caves fail
+        if (spec.preferCavesFirst() && caveFails < 2) {
+            if (ZainOreVisibility.findNearbyCaveOpening(level, zain, data, 20) != null || currentY <= 64) {
+                return Strategy.CAVE_EXPLORE;
+            }
+        }
+
+        if (currentY > spec.targetY() + 8) {
             return Strategy.STAIRCASE_DOWN;
         }
         return Strategy.BRANCH_MINE;
@@ -217,9 +251,14 @@ public final class ZainMiningPlanner {
             default -> "None";
         };
         int torches = zain != null ? ZainInventoryManager.countItem(zain.getBackpack(), Items.TORCH) : 0;
+        MiningSpec targetSpec = getSpec(target);
+        int curY = zain != null ? zain.blockPosition().getY() : 0;
         return String.format(
-            "Mining: %s | Target: %s (collected %d) | Hub: %s | Branch #%d (depth %d) | Pickaxe: %s | Torches: %d | Caves seen: %d | Lava spots: %d | Done branches: %d%s",
+            "Mining: %s | Now Y=%d -> %s (target %s) | Target: %s (collected %d) | Hub: %s | Branch #%d (depth %d) | Pickaxe: %s | Torches: %d | Caves seen: %d | Lava spots: %d | Done branches: %d%s",
             strategy,
+            curY,
+            getOreDepthSummary(targetSpec),
+            targetSpec.targetY(),
             target,
             data.getMiningExpeditionCollected(),
             hubStr,

@@ -28,4 +28,11 @@ public final class ClientPacketHandler {
     public static void handleOpenScreen() {
         Minecraft.getInstance().setScreen(new ZainScreen());
     }
+
+    public static void handleAreaState(com.zainai.network.S2CAreaStatePacket msg) {
+        ClientZainCache.applyAreaState(msg);
+        if (msg != null && msg.openPresetsScreen) {
+            Minecraft.getInstance().setScreen(new BuilderPresetsScreen());
+        }
+    }
 }

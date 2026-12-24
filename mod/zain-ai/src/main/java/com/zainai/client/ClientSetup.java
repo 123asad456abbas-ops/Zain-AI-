@@ -32,6 +32,13 @@ public final class ClientSetup {
         "key.categories.zainai"
     );
 
+    public static final KeyMapping OPEN_AREA_PRESETS_KEY = new KeyMapping(
+        "key.zainai.open_presets",
+        InputConstants.Type.KEYSYM,
+        GLFW.GLFW_KEY_B,
+        "key.categories.zainai"
+    );
+
     private ClientSetup() {}
 
     @Mod.EventBusSubscriber(modid = ZainAiMod.MOD_ID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
@@ -45,6 +52,7 @@ public final class ClientSetup {
         public static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {
             event.register(OPEN_GUI_KEY);
             event.register(VOICE_MIC_KEY);
+            event.register(OPEN_AREA_PRESETS_KEY);
         }
 
         @SubscribeEvent
@@ -71,6 +79,12 @@ public final class ClientSetup {
             while (OPEN_GUI_KEY.consumeClick()) {
                 mc.setScreen(new ZainScreen());
             }
+            while (OPEN_AREA_PRESETS_KEY.consumeClick()) {
+                com.zainai.network.ModNetwork.CHANNEL.sendToServer(
+                    new com.zainai.network.C2SAreaPresetActionPacket(
+                        com.zainai.network.C2SAreaPresetActionPacket.Action.REQUEST_SYNC, "", ""));
+                mc.setScreen(new BuilderPresetsScreen());
+            }
             if (ClientZainCache.isPushToTalkMode()) {
                 boolean held = VOICE_MIC_KEY.isDown();
                 ClientZainCache.setPushToTalkHeld(held);
@@ -83,6 +97,11 @@ public final class ClientSetup {
                     ClientZainCache.toggleMuteOrStartVoice();
                 }
             }
+        }
+
+        @SubscribeEvent
+        public static void onClientLogout(net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
+            ClientZainCache.onWorldDisconnect();
         }
     }
 }

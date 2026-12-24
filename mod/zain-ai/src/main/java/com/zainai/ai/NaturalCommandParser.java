@@ -91,6 +91,120 @@ public final class NaturalCommandParser {
             return new ParsedIntent(null, "MODE:TEAM_ADVENTURE", 0, "Team Adventure mode ON!");
         }
 
+        // Independent mode toggle (Roman Urdu + English)
+        if (containsAny(m, "stop independent", "independent off", "independent band", "khud khelna band")) {
+            return new ParsedIntent(null, "INDEPENDENT:OFF", 0, "Independent Mode OFF — wapas tumhare saath chal raha hoon!");
+        }
+        if (containsAny(m, "independent mode", "independent on", "khud khelo", "apna kaam khud", "start independent")) {
+            return new ParsedIntent(null, "INDEPENDENT:ON", 0, "Independent Mode ON — apna survival plan khud bana kar kaam kar raha hoon!");
+        }
+
+        // Chat verbosity modes (Roman Urdu + English)
+        if (containsAny(m, "quiet mode", "chat quiet", "chup raho", "kam bolo")) {
+            return new ParsedIntent(null, "CHAT_VERB:quiet", 0, "Quiet chat mode ON — ab kam bolunga.");
+        }
+        if (containsAny(m, "minimal mode", "chat minimal", "sirf zaroori bolo", "sirf zarori bolo")) {
+            return new ParsedIntent(null, "CHAT_VERB:minimal", 0, "Minimal chat mode ON — sirf critical alerts dunga.");
+        }
+        if (containsAny(m, "expressive mode", "chat expressive", "zyada bolo", "ziyada bolo", "chatty mode")) {
+            return new ParsedIntent(null, "CHAT_VERB:expressive", 0, "Expressive chat mode ON — ab khul kar baat karunga!");
+        }
+        if (containsAny(m, "balanced chat", "chat balanced", "normal chat", "normal bolo")) {
+            return new ParsedIntent(null, "CHAT_VERB:balanced", 0, "Balanced chat mode ON!");
+        }
+
+        // Progression mode toggles (Roman Urdu + English)
+        if (containsAny(m, "progression auto", "nether auto", "auto progression")) {
+            return new ParsedIntent(null, "PROG_MODE:auto", 0, "Progression mode AUTO — enchanting, Nether aur endgame khud sambhalunga!");
+        }
+        if (containsAny(m, "stay overworld", "sirf overworld", "overworld only", "progression overworld")) {
+            return new ParsedIntent(null, "PROG_MODE:overworld", 0, "Progression mode OVERWORLD — abhi Overworld mein hi rahunga.");
+        }
+        if (containsAny(m, "ask before nether", "progression ask", "nether se pehle pucho")) {
+            return new ParsedIntent(null, "PROG_MODE:ask", 0, "Progression mode ASK — Nether aur major steps se pehle puchunga.");
+        }
+        if (containsAny(m, "progression command", "progression manual", "manual progression")) {
+            return new ParsedIntent(null, "PROG_MODE:command", 0, "Progression mode COMMAND — sirf tumhare kehne pe aage badhunga.");
+        }
+
+        // Gear sharing modes (Roman Urdu + English)
+        if (containsAny(m, "player first", "pehle mujhe gear", "save rare for me")) {
+            return new ParsedIntent(null, "GEAR_MODE:player_first", 0, "Gear mode: Player First — rare materials pehle tumhare liye rakhunga.");
+        }
+        if (containsAny(m, "ask before diamond", "diamond se pehle pucho", "ask rare")) {
+            return new ParsedIntent(null, "GEAR_MODE:ask_rare", 0, "Gear mode: Ask Rare — diamond/netherite gear se pehle puchunga.");
+        }
+        if (containsAny(m, "share gear", "spare gear", "mere liye bhi armor", "matching spare")) {
+            return new ParsedIntent(null, "GEAR_MODE:spare_player", 0, "Gear mode: Spare Player — tumhare liye bhi matching extra gear bana kar store karunga!");
+        }
+        if (containsAny(m, "upgrade and share", "upgrade share")) {
+            return new ParsedIntent(null, "GEAR_MODE:upgrade_and_share", 0, "Gear mode: Upgrade & Share ON!");
+        }
+
+        // Ore Y-level reference guide
+        if (containsAny(m, "ore levels", "ore coords", "ore guide", "diamond level", "kis level pe ore", "kon sa ore kis level")) {
+            return new ParsedIntent(null, "ORE_GUIDE", 0, "Ye rahe MC 1.20.1 ke best ore Y-levels!");
+        }
+
+        // Enchanting table / bookshelf / anvil repair trigger
+        if (containsAny(m, "enchant gear", "enchant tools", "enchant armor", "enchant armour",
+                "repair tools", "repair gear", "anvil repair", "enchant karo", "tools repair karo", "armor enchant karo")) {
+            return new ParsedIntent(null, "ENCHANT_GEAR", 0, "Enchanting table, bookshelves aur anvil check kar raha hoon!");
+        }
+
+        // Two-way TPA requests & responses (EN + Roman Urdu + Urdu)
+        if (containsAny(m, "tpaccept", "accept tpa", "accept teleport", "tpa accept", "haan aa jao", "han aa jao",
+                "aa jao teleport", "teleport accept", "ٹیلی پورٹ قبول")) {
+            return new ParsedIntent(null, "TPA_ACCEPT", 0, "TPA accepted!");
+        }
+        if (containsAny(m, "tpdeny", "deny tpa", "reject tpa", "tpa deny", "nahi ruko", "teleport nahi", "mat aao teleport")) {
+            return new ParsedIntent(null, "TPA_DENY", 0, "TPA denied.");
+        }
+        if (containsAny(m, "tpcancel", "cancel tpa", "cancel teleport", "tpa cancel")) {
+            return new ParsedIntent(null, "TPA_CANCEL", 0, "TPA cancelled.");
+        }
+        if (containsAny(m, "teleport to me", "tp to me", "tpa to me", "tpahere", "come via teleport",
+                "mere paas teleport", "idhar teleport")) {
+            return new ParsedIntent(null, "TPA_HERE", 0, "Safe TPA request bhej raha hoon!");
+        }
+        if (containsAny(m, "teleport me to you", "tpa to you", "tp me to zain", "tpa to zain")) {
+            return new ParsedIntent(null, "TPA_TO_ZAIN", 0, "Aapke liye Zain tak safe TPA request bana raha hoon!");
+        }
+
+        // Direct companion status questions (answered deterministically from live world data)
+        if (containsAny(m, "where are you", "what are your coords", "your location",
+                "tum kahan ho", "kahan ho", "kahan hai", "kidhar ho", "تم کہاں ہو")) {
+            return new ParsedIntent(null, "WHERE_ARE_YOU", 0, "");
+        }
+        if (containsAny(m, "what are you doing", "your task", "kya kar rahe ho", "kiya kar rahe ho",
+                "abhi kya kar rahe", "تم کیا کر رہے ہو")) {
+            return new ParsedIntent(null, "WHAT_ARE_YOU_DOING", 0, "");
+        }
+        if (containsAny(m, "why are you", "what's your plan", "whats your plan", "your plan",
+                "kyun kar rahe", "kiun kar rahe", "plan kya hai", "kya plan hai", "kiya plan hai", "کیوں کر رہے ہو")) {
+            return new ParsedIntent(null, "WHY_DOING", 0, "");
+        }
+        if (containsAny(m, "let's go on an adventure", "lets go on an adventure", "go on an adventure",
+                "aaj adventure karte hain", "adventure karte hain", "adventure par chalte")) {
+            return new ParsedIntent(null, "ADVENTURE_PREP", 0, "");
+        }
+        if (containsAny(m, "improve your home", "upgrade your home", "apna ghar improve karo",
+                "ghar improve karo", "apna ghar behtar karo")) {
+            return new ParsedIntent(null, "IMPROVE_HOME", 0, "");
+        }
+        if (containsAny(m, "kingdom report", "kingdom status", "base report", "kingdom ka haal")) {
+            return new ParsedIntent(null, "KINGDOM_REPORT", 0, "");
+        }
+        if (containsAny(m, "adventure journal", "what did you discover", "show journal", "kya dhoonda")) {
+            return new ParsedIntent(null, "JOURNAL_SUMMARY", 0, "");
+        }
+        if (containsAny(m, "pause autonomy", "stop autonomous", "khud kaam band karo")) {
+            return new ParsedIntent(null, "PAUSE_AUTONOMY", 0, "");
+        }
+        if (containsAny(m, "resume autonomy", "start autonomous", "khud kaam shuru karo")) {
+            return new ParsedIntent(null, "RESUME_AUTONOMY", 0, "");
+        }
+
         // Pause / Cancel / Permission shortcuts
         if (m.equals("pause") || m.equals("cancel task")) {
             return new ParsedIntent(null, "PAUSE", 0, "Active task rok diya dost!");
@@ -116,11 +230,12 @@ public final class NaturalCommandParser {
             }
         }
 
-        // Set home / return home
+        // Set home / return home / return to base
         if (containsAny(m, "set home", "save home", "remember home", "yahan ghar set", "home set karo")) {
             return new ParsedIntent(null, "SET_HOME", 0, "Is jagah ko apna ghar (home) save kar liya!");
         }
-        if (containsAny(m, "come back home", "go home", "return home", "head home", "ghar wapas", "ghar chalo", "گھر چلو")) {
+        if (containsAny(m, "come back home", "go home", "return home", "head home", "return to base",
+                "go to base", "base wapas", "ghar wapas", "ghar chalo", "گھر چلو")) {
             return new ParsedIntent(null, "GO_HOME", 0, "Chalo ghar wapas chalte hain!");
         }
 
@@ -150,19 +265,33 @@ public final class NaturalCommandParser {
             return new ParsedIntent(ZainState.CRAFT, "smelt", 0, "Paas wale furnace mein smelt karne ja raha hoon!");
         }
 
-        // Stay / Stop
+        // Stop following / Stay / Stop (must check BEFORE generic "follow")
         if (m.equals("stay") || m.equals("stop") || m.equals("ruko") || m.equals("ruk jao")
-            || containsAny(m, "stay here", "wait here", "stop here", "yahan ruko", "hold position", "رکو", "یہاں رکو")) {
+            || containsAny(m, "stop following", "dont follow", "don't follow", "stay here", "wait here",
+                "stop here", "yahan ruko", "yahin ruko", "hold position", "peeche mat aao", "رکو", "یہاں رکو", "یہیں رکو")) {
             return new ParsedIntent(ZainState.STAY, "", 0, "Theek hai, yahin ruka hoon!");
         }
 
-        // Return / Recall
-        if (m.equals("return") || m.equals("recall") || m.equals("come") || m.equals("aao")
-            || containsAny(m, "come back", "come here", "wapas aao", "idhar aao", "واپس آؤ", "آ جاؤ")) {
-            return new ParsedIntent(ZainState.RETURN_TO_PLAYER, "", 0, "Main wapas aa raha hoon!");
+        // Complete current task / continue working independently
+        if (containsAny(m, "apna kaam complete karo", "finish your work", "finish your task",
+                "continue your task", "apna kaam karo", "keep working")) {
+            return new ParsedIntent(null, "RESUME_WORK", 0, "Theek hai dost, apna kaam complete kar raha hoon!");
         }
 
-        // Follow
+        // Return / Come to me
+        if (m.equals("return") || m.equals("recall") || m.equals("come") || m.equals("aao")
+            || containsAny(m, "come back", "come here", "come to me", "mere paas aao", "mere pas aao",
+                "wapas aao", "idhar aao", "واپس آؤ", "آ جاؤ")) {
+            return new ParsedIntent(ZainState.RETURN_TO_PLAYER, "", 0, "Main tumhare paas aa raha hoon!");
+        }
+
+        // Adventure / mine together / follow
+        if (containsAny(m, "come with me to the mine", "join me mining", "mere saath mine", "mine chalo")) {
+            return new ParsedIntent(ZainState.FOLLOW, "", 0, "Chalo mine chalte hain dost, main tumhare saath hoon!");
+        }
+        if (containsAny(m, "mere saath adventure par chalo", "mere sath adventure", "adventure par chalo", "go on an adventure")) {
+            return new ParsedIntent(null, "MODE:TEAM_ADVENTURE", 0, "Chalo dost! Team Adventure mode ON — saath chalte hain!");
+        }
         if (m.equals("follow")
             || containsAny(m, "follow me", "come with me", "walk with me", "mere saath chalo", "mere sath", "peeche aao", "ساتھ چلو")) {
             return new ParsedIntent(ZainState.FOLLOW, "", 0, "Right behind you dost!");
@@ -275,6 +404,9 @@ public final class NaturalCommandParser {
         if (containsAny(m, "legging", "pants")) return "leggings";
         if (containsAny(m, "boot")) return "boots";
         if (containsAny(m, "chestplate", "armor", "armour")) return "chestplate";
+        if (containsAny(m, "enchanting table", "enchant table", "enchanting")) return "enchanting_table";
+        if (containsAny(m, "bookshelf", "bookshelves")) return "bookshelf";
+        if (containsAny(m, "anvil")) return "anvil";
         if (containsAny(m, "stick")) return "stick";
         return "torch";
     }

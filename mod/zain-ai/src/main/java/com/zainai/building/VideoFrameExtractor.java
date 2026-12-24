@@ -35,8 +35,17 @@ public final class VideoFrameExtractor {
             ffmpegCheckStarted = true;
             Thread probe = new Thread(() -> {
                 try {
-                    Process p = new ProcessBuilder("ffmpeg", "-version").start();
-                    cachedFfmpegAvailable = p.waitFor(4, TimeUnit.SECONDS) && p.exitValue() == 0;
+                    Process p = new ProcessBuilder("ffmpeg", "-version")
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start();
+                    boolean ok = p.waitFor(4, TimeUnit.SECONDS);
+                    if (!ok) {
+                        p.destroyForcibly();
+                        cachedFfmpegAvailable = false;
+                    } else {
+                        cachedFfmpegAvailable = p.exitValue() == 0;
+                    }
                 } catch (Exception ignored) {
                     cachedFfmpegAvailable = false;
                 }
@@ -91,9 +100,11 @@ public final class VideoFrameExtractor {
             outputPattern
         );
         pb.redirectErrorStream(true);
+        pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
 
+        Process proc = null;
         try {
-            Process proc = pb.start();
+            proc = pb.start();
             boolean finished = proc.waitFor(25, TimeUnit.SECONDS);
             if (!finished) {
                 proc.destroyForcibly();
@@ -123,6 +134,9 @@ public final class VideoFrameExtractor {
             return new ExtractionResult(false, List.of(),
                 "ffmpeg not found on PATH. Install ffmpeg for direct MP4 analysis or pick PNG/JPG frames.", null);
         } catch (InterruptedException e) {
+            if (proc != null) {
+                proc.destroyForcibly();
+            }
             Thread.currentThread().interrupt();
             deleteTempDirectory(tempDir);
             return new ExtractionResult(false, List.of(), "Video frame extraction interrupted.", null);

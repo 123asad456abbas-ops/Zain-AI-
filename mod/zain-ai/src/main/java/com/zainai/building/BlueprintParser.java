@@ -41,11 +41,19 @@ public final class BlueprintParser {
     public static BuildPlan parseFromJson(String rawJson, BlockPos origin, int permissionThreshold) {
         if (rawJson == null || rawJson.isBlank()) return null;
         String cleaned = stripCodeFences(rawJson.trim());
-        JsonObject root = JsonParser.parseString(cleaned).getAsJsonObject();
+        JsonObject root;
+        try {
+            JsonElement parsed = JsonParser.parseString(cleaned);
+            if (!parsed.isJsonObject()) return null;
+            root = parsed.getAsJsonObject();
+        } catch (Exception e) {
+            return null;
+        }
 
-        String name = root.has("name") ? root.get("name").getAsString() : "Planned Build";
-        String explanation = root.has("explanation") ? root.get("explanation").getAsString() : "";
-        JsonArray arr = root.has("steps") ? root.getAsJsonArray("steps") : new JsonArray();
+        String name = getString(root, "name", "Planned Build");
+        String explanation = getString(root, "explanation", "");
+        JsonArray arr = (root.has("steps") && root.get("steps").isJsonArray())
+            ? root.getAsJsonArray("steps") : new JsonArray();
 
         List<BuildStep> steps = new ArrayList<>();
         for (JsonElement el : arr) {
@@ -58,13 +66,15 @@ public final class BlueprintParser {
             String blockId = sanitizeBlockId(getString(obj, "block", "minecraft:oak_planks"));
             if (blockId == null) continue;
             String note = getString(obj, "note", "");
-            boolean clear = obj.has("clear") && obj.get("clear").getAsBoolean();
+            boolean clear = getBoolean(obj, "clear", false);
             String layer = getString(obj, "layer", dy == 0 ? "foundation" : "structure");
             steps.add(new BuildStep(dx, dy, dz, blockId, note, clear, layer));
         }
 
-        // Build bottom-up so roofs/doors/torches always have support blocks underneath
-        steps.sort(Comparator.comparingInt(BuildStep::getDy)
+        // Build in architectural stage order: terrain -> foundation -> floor -> walls -> openings -> roof -> decor -> lighting
+        steps.sort(Comparator
+            .comparingInt((BuildStep s) -> BuildPlan.stageOrder(s.getLayer()))
+            .thenComparingInt(BuildStep::getDy)
             .thenComparingInt(BuildStep::getDx)
             .thenComparingInt(BuildStep::getDz));
 
@@ -150,11 +160,30 @@ public final class BlueprintParser {
     }
 
     private static int getInt(JsonObject obj, String key, int def) {
-        return obj.has(key) && obj.get(key).isJsonPrimitive() ? obj.get(key).getAsInt() : def;
+        if (!obj.has(key) || !obj.get(key).isJsonPrimitive()) return def;
+        try {
+            return obj.get(key).getAsInt();
+        } catch (Exception ignored) {
+            return def;
+        }
+    }
+
+    private static boolean getBoolean(JsonObject obj, String key, boolean def) {
+        if (!obj.has(key) || !obj.get(key).isJsonPrimitive()) return def;
+        try {
+            return obj.get(key).getAsBoolean();
+        } catch (Exception ignored) {
+            return def;
+        }
     }
 
     private static String getString(JsonObject obj, String key, String def) {
-        return obj.has(key) && obj.get(key).isJsonPrimitive() ? obj.get(key).getAsString() : def;
+        if (!obj.has(key) || !obj.get(key).isJsonPrimitive()) return def;
+        try {
+            return obj.get(key).getAsString();
+        } catch (Exception ignored) {
+            return def;
+        }
     }
 
     private static int clamp(int value, int min, int max) {

@@ -111,6 +111,26 @@ public final class SkillSet {
         return 1.0f + Math.min(0.8f, (getLevel(SkillType.SURVIVAL) - 1) * 0.03f);
     }
 
+    /** Chance (0..0.30) to harvest bonus crop produce legitimately when Farming improves. */
+    public float farmingBonusYieldChance() {
+        return Math.min(0.30f, (getLevel(SkillType.FARMING) - 1) * 0.015f);
+    }
+
+    /** Modest pathing/movement efficiency boost (1.0x up to 1.18x) from Navigation mastery. */
+    public float navigationSpeedBonus() {
+        return 1.0f + Math.min(0.18f, (getLevel(SkillType.NAVIGATION) - 1) * 0.008f);
+    }
+
+    /** Better chest/material planning buffer multiplier (0.0 to 0.25) from Resource Management. */
+    public float storageEfficiencyBonus() {
+        return Math.min(0.25f, (getLevel(SkillType.RESOURCE_MANAGEMENT) - 1) * 0.01f);
+    }
+
+    /** Extra teamwork coordination range in blocks (+0 to +8) from Teamwork mastery. */
+    public int teamworkSupportRadiusBonus() {
+        return Math.min(8, (getLevel(SkillType.TEAMWORK) - 1) / 4);
+    }
+
     public CompoundTag toTag() {
         CompoundTag tag = new CompoundTag();
         for (Map.Entry<SkillType, Integer> entry : xpMap.entrySet()) {

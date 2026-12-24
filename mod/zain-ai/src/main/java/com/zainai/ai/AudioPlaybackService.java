@@ -36,9 +36,9 @@ public final class AudioPlaybackService {
     private volatile double liveVolume = -1.0;
     private volatile String lastError = "";
     private volatile Consumer<Boolean> onSpeakingChanged;
-    private AudioFormat activeFormat = OUTPUT_FORMAT;
-    private SourceDataLine speakerLine;
-    private Thread playbackThread;
+    private volatile AudioFormat activeFormat = OUTPUT_FORMAT;
+    private volatile SourceDataLine speakerLine;
+    private volatile Thread playbackThread;
 
     public boolean isPlaying() { return playing.get(); }
     public boolean isRunning() { return running.get(); }
@@ -73,20 +73,27 @@ public final class AudioPlaybackService {
         }
     }
 
-    public boolean start() {
+    public synchronized boolean start() {
         if (running.get()) return true;
         lastError = "";
+        SourceDataLine opened = null;
         try {
-            speakerLine = openBestSupportedLine();
-            if (speakerLine == null) {
+            opened = openBestSupportedLine();
+            if (opened == null) {
                 lastError = "No compatible speaker/headphone output line found.";
                 return false;
             }
             int bufSize = Math.max(24000, Math.round(activeFormat.getSampleRate()) * activeFormat.getFrameSize() / 2);
-            speakerLine.open(activeFormat, bufSize);
+            opened.open(activeFormat, bufSize);
+            speakerLine = opened;
             applyVolume();
-            speakerLine.start();
+            opened.start();
         } catch (LineUnavailableException | SecurityException | IllegalArgumentException e) {
+            if (opened != null) {
+                try {
+                    opened.close();
+                } catch (Exception ignored) {}
+            }
             lastError = "Audio output error: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             speakerLine = null;
             return false;
@@ -132,15 +139,18 @@ public final class AudioPlaybackService {
     public void interruptAndClear() {
         queue.clear();
         updatePlaying(false);
-        if (speakerLine != null) {
+        SourceDataLine line = this.speakerLine;
+        if (line != null) {
             try {
-                speakerLine.flush();
+                line.flush();
             } catch (Exception ignored) {}
         }
     }
 
     private void playbackLoop() {
-        while (running.get() && speakerLine != null) {
+        while (running.get()) {
+            SourceDataLine line = this.speakerLine;
+            if (line == null) break;
             try {
                 byte[] chunk = queue.poll(120, java.util.concurrent.TimeUnit.MILLISECONDS);
                 if (chunk == null) {
@@ -149,15 +159,19 @@ public final class AudioPlaybackService {
                     }
                     continue;
                 }
+                line = this.speakerLine;
+                if (line == null || !running.get()) break;
                 updatePlaying(true);
                 applyVolume();
-                byte[] converted = convertFrom24kMonoLE(chunk, activeFormat);
-                speakerLine.write(converted, 0, converted.length);
+                byte[] converted = convertFrom24kMonoLE(chunk, this.activeFormat);
+                line.write(converted, 0, converted.length);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
             } catch (Exception e) {
-                lastError = "Playback write failed: " + e.getMessage();
+                if (running.get()) {
+                    lastError = "Playback write failed: " + e.getMessage();
+                }
                 break;
             }
         }
@@ -165,9 +179,14 @@ public final class AudioPlaybackService {
     }
 
     private boolean isHardwareBufferEmpty() {
-        if (speakerLine == null) return true;
-        int buffered = speakerLine.getBufferSize() - speakerLine.available();
-        return buffered <= 1024;
+        SourceDataLine line = this.speakerLine;
+        if (line == null) return true;
+        try {
+            int buffered = line.getBufferSize() - line.available();
+            return buffered <= 1024;
+        } catch (Exception ignored) {
+            return true;
+        }
     }
 
     /** Converts 24 kHz mono 16-bit LE PCM to the speaker's actual sample rate and channel count. */
@@ -206,26 +225,32 @@ public final class AudioPlaybackService {
     }
 
     private void applyVolume() {
-        if (speakerLine == null || !speakerLine.isControlSupported(FloatControl.Type.MASTER_GAIN)) return;
-        double vol = getLiveVolume();
-        FloatControl gain = (FloatControl) speakerLine.getControl(FloatControl.Type.MASTER_GAIN);
-        float dB = vol <= 0.01 ? gain.getMinimum() : (float) (20.0 * Math.log10(Math.min(1.0, vol)));
-        gain.setValue(Math.max(gain.getMinimum(), Math.min(gain.getMaximum(), dB)));
+        SourceDataLine line = this.speakerLine;
+        if (line == null) return;
+        try {
+            if (!line.isControlSupported(FloatControl.Type.MASTER_GAIN)) return;
+            double vol = getLiveVolume();
+            FloatControl gain = (FloatControl) line.getControl(FloatControl.Type.MASTER_GAIN);
+            float dB = vol <= 0.01 ? gain.getMinimum() : (float) (20.0 * Math.log10(Math.min(1.0, vol)));
+            gain.setValue(Math.max(gain.getMinimum(), Math.min(gain.getMaximum(), dB)));
+        } catch (Exception ignored) {}
     }
 
-    public void stop() {
+    public synchronized void stop() {
         running.set(false);
         interruptAndClear();
-        if (playbackThread != null) {
-            playbackThread.interrupt();
-            playbackThread = null;
+        Thread t = playbackThread;
+        playbackThread = null;
+        if (t != null && t != Thread.currentThread()) {
+            t.interrupt();
         }
-        if (speakerLine != null) {
+        SourceDataLine line = speakerLine;
+        speakerLine = null;
+        if (line != null) {
             try {
-                speakerLine.stop();
-                speakerLine.close();
+                line.stop();
+                line.close();
             } catch (Exception ignored) {}
-            speakerLine = null;
         }
     }
 }

@@ -38,9 +38,9 @@ public final class AudioCaptureService {
     private final AtomicInteger levelPercent = new AtomicInteger(0);
     private volatile String selectedMixerName = "System Default";
     private volatile String lastError = "";
-    private AudioFormat activeFormat = INPUT_FORMAT;
-    private Thread captureThread;
-    private TargetDataLine micLine;
+    private volatile AudioFormat activeFormat = INPUT_FORMAT;
+    private volatile Thread captureThread;
+    private volatile TargetDataLine micLine;
 
     public boolean isRunning() { return running.get(); }
     public boolean isMuted() { return muted.get(); }
@@ -107,19 +107,26 @@ public final class AudioCaptureService {
         return start(pcmConsumer, onSpeechStart, () -> false);
     }
 
-    public boolean start(Consumer<byte[]> pcmConsumer, Runnable onSpeechStart, BooleanSupplier isSpeakerPlaying) {
+    public synchronized boolean start(Consumer<byte[]> pcmConsumer, Runnable onSpeechStart, BooleanSupplier isSpeakerPlaying) {
         if (running.get()) return true;
         lastError = "";
+        TargetDataLine opened = null;
         try {
-            micLine = openBestSupportedLine();
-            if (micLine == null) {
+            opened = openBestSupportedLine();
+            if (opened == null) {
                 lastError = "No compatible microphone found (checked 16kHz/44.1kHz/48kHz PCM).";
                 return false;
             }
             int frameSize = Math.max(2, activeFormat.getFrameSize());
-            micLine.open(activeFormat, CHUNK_FRAMES * frameSize * 4);
-            micLine.start();
+            opened.open(activeFormat, CHUNK_FRAMES * frameSize * 4);
+            opened.start();
+            micLine = opened;
         } catch (LineUnavailableException | SecurityException | IllegalArgumentException e) {
+            if (opened != null) {
+                try {
+                    opened.close();
+                } catch (Exception ignored) {}
+            }
             lastError = "Mic error: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             micLine = null;
             return false;
@@ -176,18 +183,23 @@ public final class AudioCaptureService {
     }
 
     private void captureLoop(Consumer<byte[]> pcmConsumer, Runnable onSpeechStart, BooleanSupplier isSpeakerPlaying) {
-        int frameSize = Math.max(2, activeFormat.getFrameSize());
+        AudioFormat fmt = this.activeFormat;
+        int frameSize = Math.max(2, fmt.getFrameSize());
         byte[] buffer = new byte[CHUNK_FRAMES * frameSize];
         boolean wasSpeaking = false;
         int loudStreak = 0;
         int hangoverChunks = 0;
 
-        while (running.get() && micLine != null) {
+        while (running.get()) {
+            TargetDataLine line = this.micLine;
+            if (line == null) break;
             int read;
             try {
-                read = micLine.read(buffer, 0, buffer.length);
+                read = line.read(buffer, 0, buffer.length);
             } catch (Exception e) {
-                lastError = "Mic read stopped: " + e.getMessage();
+                if (running.get()) {
+                    lastError = "Mic read stopped: " + e.getMessage();
+                }
                 break;
             }
             if (read <= 0) continue;
@@ -200,7 +212,7 @@ public final class AudioCaptureService {
                 continue;
             }
 
-            byte[] pcm16k = convertTo16kMonoLE(buffer, read, activeFormat);
+            byte[] pcm16k = convertTo16kMonoLE(buffer, read, fmt);
             if (pcm16k.length == 0) continue;
 
             int rms = computeRms16BitLE(pcm16k, pcm16k.length);
@@ -238,21 +250,28 @@ public final class AudioCaptureService {
                 }
             }
 
-            pcmConsumer.accept(pcm16k);
+            if (pcmConsumer != null) {
+                pcmConsumer.accept(pcm16k);
+            }
         }
     }
 
-    public void stop() {
+    public synchronized void stop() {
         running.set(false);
         levelPercent.set(0);
-        if (micLine != null) {
+        TargetDataLine line = micLine;
+        micLine = null;
+        if (line != null) {
             try {
-                micLine.stop();
-                micLine.close();
+                line.stop();
+                line.close();
             } catch (Exception ignored) {}
-            micLine = null;
         }
+        Thread t = captureThread;
         captureThread = null;
+        if (t != null && t != Thread.currentThread()) {
+            t.interrupt();
+        }
     }
 
     /** Downmixes stereo to mono and resamples any 16-bit LE PCM format down to 16 kHz mono LE. */

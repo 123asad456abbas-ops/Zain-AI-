@@ -53,18 +53,31 @@ public class ZainAutonomousBrainGoal extends Goal {
         if (!(zain.level() instanceof ServerLevel sl)) return;
         ZainSavedData data = ZainSavedData.get(sl);
         boolean isIndependent = data.isIndependentMode();
-        int interval = isIndependent ? 20 : Math.max(40, ZainConfig.COMMON.brainDecisionIntervalTicks.get());
+        int interval = isIndependent ? 12 : Math.max(20, ZainConfig.COMMON.brainDecisionIntervalTicks.get());
         if (--decisionTicker > 0) return;
         decisionTicker = interval;
 
         long gameTime = sl.getGameTime();
         ServerPlayer owner = zain.getOwnerPlayer();
 
-        // Priority 1: Respect direct owner commands, behaviour mode & pending chest/delivery requests
-        if (data.getBehaviourMode() == ZainBehaviourMode.COMPANION) return;
+        // Priority 1: Respect direct owner commands, Brain 2.0 pause toggle, behaviour mode & pending chest/delivery requests
+        if (com.zainai.brain.ZainBrainCore.isAutonomyPaused(data)) {
+            ZainDecisionCycle.recordDecision(data, ZainDecisionCycle.Phase.OBSERVE, "brain:paused",
+                "All autonomous activities paused by owner");
+            return;
+        }
+        if (data.getBehaviourMode() == ZainBehaviourMode.COMPANION
+            || data.getBehaviourMode() == ZainBehaviourMode.STAY) {
+            ZainDecisionCycle.recordDecision(data, ZainDecisionCycle.Phase.OBSERVE, "mode:" + data.getBehaviourMode().name(),
+                "Respecting " + data.getBehaviourMode().getLabel());
+            return;
+        }
         if (zain.hasPendingChestTask() || zain.isDeliverToOwnerAfterMine() || zain.getForcedCombatTarget() != null) return;
         if (zain.isOwnerCommandActive(gameTime)) return;
         if (zain.getZainState() == ZainState.STAY || zain.getZainState() == ZainState.RETURN_TO_PLAYER) return;
+
+        // Central Brain 2.0 cycle: updates task board, daily non-repetitive goals, teamwork XP & shortages
+        com.zainai.brain.ZainBrainCore.BrainSnapshot brainSnap = com.zainai.brain.ZainBrainCore.evaluateCycle(zain, sl, data, owner);
 
         // Respect optional setting for working independently when owner is far away (Independent Mode always continues)
         if (!isIndependent && owner != null && !ZainConfig.COMMON.independentAwayFromOwner.get() && zain.distanceTo(owner) > 28.0f) {
@@ -83,16 +96,22 @@ public class ZainAutonomousBrainGoal extends Goal {
         if (zain.isOnFire() || zain.isInLava() || (zain.isInWater() && zain.getAirSupply() < 80)) return;
         if (zain.getTarget() != null && zain.getTarget().isAlive()) return;
         if (zain.getHealth() < zain.getMaxHealth() * 0.35f) {
+            ZainInventoryManager.equipEmergencyTotemOffhand(zain);
             data.setActiveGoal("survive", "recover_health");
             return;
         }
+        ZainInventoryManager.equipBestArmor(zain);
 
-        // If owner is hurt nearby, pause autonomous chores and rush to cover them
-        if (owner != null && owner.isAlive() && owner.getHealth() < 8.0f && zain.distanceTo(owner) < 28.0f) {
+        // If owner is hurt nearby, pause autonomous chores and rush to cover them (when combat assistance is enabled)
+        if (ZainConfig.COMMON.enableCombatAssistance.get()
+            && owner != null && owner.isAlive() && owner.getHealth() < 8.0f && zain.distanceTo(owner) < 28.0f) {
             if (zain.isAutonomousTaskActive() || zain.getZainState() == ZainState.EXPLORE) {
+                com.zainai.brain.ZainBrainCore.pauseActiveTask(data, "Owner low HP — urgent assistance");
                 zain.setAutonomousTaskActive(false);
                 zain.setZainState(ZainState.FOLLOW);
                 zain.setCurrentTask("Covering injured owner");
+                ZainDecisionCycle.recordDecision(data, ZainDecisionCycle.Phase.PRIORITIZE, "assist:owner_low_hp",
+                    "Owner HP low — pausing chores to protect teammate");
             }
             return;
         }
@@ -116,6 +135,10 @@ public class ZainAutonomousBrainGoal extends Goal {
 
         // INDEPENDENT MODE fast-path: immediately evaluate & execute next batched step of his self-plan!
         if (isIndependent) {
+            if (state == ZainState.EXPLORE && zain.isAutonomousTaskActive()) {
+                // Let exploration actually walk a bit before re-planning next step
+                decisionTicker = 60;
+            }
             if (ZainIndependentPlanner.executeNextStep(zain, sl, data, owner, gameTime)) {
                 return;
             }
@@ -123,11 +146,14 @@ public class ZainAutonomousBrainGoal extends Goal {
 
         // Evaluate dynamic daily routine & live owner teamwork signals
         ZainTeamworkCoordinator.TeamworkSignal team = ZainTeamworkCoordinator.evaluateOwnerActivity(zain, sl, owner);
-        if (team.activity() == ZainTeamworkCoordinator.OwnerActivity.COMBAT_DANGER) {
+        if (ZainConfig.COMMON.enableCombatAssistance.get()
+            && team.activity() == ZainTeamworkCoordinator.OwnerActivity.COMBAT_DANGER) {
             if (zain.isAutonomousTaskActive() || state == ZainState.EXPLORE) {
                 zain.setAutonomousTaskActive(false);
                 zain.setZainState(ZainState.FOLLOW);
                 zain.setCurrentTask("Backing up owner in danger");
+                ZainDecisionCycle.recordDecision(data, ZainDecisionCycle.Phase.PRIORITIZE, "assist:combat",
+                    "Threat detected near owner — switching to backup");
             }
             return;
         }
@@ -162,21 +188,22 @@ public class ZainAutonomousBrainGoal extends Goal {
         }
         ZainRoutineScheduler.ScheduleDecision routine = ZainRoutineScheduler.evaluateBestActivity(zain, sl, data, owner);
 
-        // Evaluate full survival situation (adjusted gently by active playstyle preset)
+        // Evaluate full survival situation (adjusted gently by active playstyle preset AND Brain 2.0 personality)
         String preset = data.getPlaystylePreset();
+        com.zainai.data.ZainPersonality.PersonalityProfile profile = brainSnap.profile();
         SimpleContainer inv = zain.getBackpack();
         int food = ZainResourcePlanner.countAllFood(inv);
-        int minFood = ZainConfig.COMMON.minFoodTarget.get() + ("fighter".equals(preset) ? 4 : 0);
+        int minFood = ZainConfig.COMMON.minFoodTarget.get() + ("fighter".equals(preset) ? 4 : 0) + profile.getFoodReserveBonus();
         int woodVal = ZainResourcePlanner.countAllWoodValue(inv);
-        int minWood = ZainConfig.COMMON.minWoodTarget.get() + ("builder".equals(preset) ? 12 : 0);
+        int minWood = ZainConfig.COMMON.minWoodTarget.get() + ("builder".equals(preset) ? 12 : 0) + profile.getBuildingReserveBonus();
         int cobble = ZainResourcePlanner.countCobbleAndStone(inv);
-        int minCobble = ZainConfig.COMMON.minCobbleTarget.get() + ("builder".equals(preset) ? 20 : 0);
+        int minCobble = ZainConfig.COMMON.minCobbleTarget.get() + ("builder".equals(preset) ? 20 : 0) + profile.getBuildingReserveBonus();
         int torches = ZainResourcePlanner.countTorches(inv);
         int minTorches = ZainConfig.COMMON.minTorchTarget.get() + ("builder".equals(preset) ? 4 : 0);
         int fuel = ZainResourcePlanner.countFuel(inv);
         int minCoal = ZainConfig.COMMON.minCoalTarget.get();
         int iron = ZainResourcePlanner.countIron(inv);
-        int minIron = ZainConfig.COMMON.minIronTarget.get() + ("fighter".equals(preset) ? 6 : 0);
+        int minIron = ZainConfig.COMMON.minIronTarget.get() + ("fighter".equals(preset) ? 6 : 0) + profile.getCombatGearBonus();
         int lowDur = ZainConfig.COMMON.lowToolDurabilityThreshold.get();
         int filledSlots = ZainInventoryManager.countFilledSlots(inv);
         long dayTime = sl.getDayTime() % 24000L;
@@ -229,6 +256,7 @@ public class ZainAutonomousBrainGoal extends Goal {
             if (chest != null) {
                 data.setActiveGoal("storage", "deposit_surplus");
                 data.recordRoutineCompleted("BUILDING_STORAGE", gameTime);
+                zain.awardSkillXp(com.zainai.data.SkillType.RESOURCE_MANAGEMENT, 6, "organized surplus into base storage");
                 zain.requestDepositSurplusQuiet(chest);
                 return;
             }
@@ -255,10 +283,23 @@ public class ZainAutonomousBrainGoal extends Goal {
             }
         }
 
-        // Priority 4D: Always perform legitimate craftable upgrades/replacements immediately if materials exist!
-        String nextCraft = ZainResourcePlanner.pickNextCraftableUpgrade(zain);
+        // Priority 4D: Always perform legitimate craftable upgrades/replacements immediately if materials exist (respect gearShareMode)!
+        String nextCraft = ZainResourcePlanner.pickNextCraftableUpgrade(zain, data.getGearShareMode());
         if (nextCraft != null && data.getGoalFailureCount("craft:" + nextCraft) < 2) {
             dispatchCraft(data, nextCraft, "craft:" + nextCraft, "Autonomous: crafting " + nextCraft.replace('_', ' '));
+            return;
+        }
+        String progModeNow = data.getProgressionMode();
+        if (("auto".equals(progModeNow) || "ask".equals(progModeNow))
+            && ZainResourcePlanner.canCraftEnchantingTable(inv)
+            && data.getGoalFailureCount("craft:enchanting_table") < 2) {
+            dispatchCraft(data, "enchanting_table", "craft:enchanting_table", "Autonomous: crafting enchanting table");
+            return;
+        }
+        String sparePlayerCraft = ZainResourcePlanner.pickSparePlayerGearCraft(zain, data.getGearShareMode());
+        if (sparePlayerCraft != null && data.getGoalFailureCount("craft:spare_" + sparePlayerCraft) < 2) {
+            dispatchCraft(data, sparePlayerCraft, "craft:spare_" + sparePlayerCraft,
+                "Crafting spare " + sparePlayerCraft.replace('_', ' ') + " for player/base");
             return;
         }
 
@@ -333,63 +374,83 @@ public class ZainAutonomousBrainGoal extends Goal {
         }
 
         // Priority 4I: Gather missing wood (needed for sticks, tools, torches, crafting table, chests)
-        if (woodVal < minWood && !isGoalExhausted(data, sl, "mine:wood", gameTime)) {
+        if (ZainConfig.COMMON.enableAutoResourceGathering.get()
+            && woodVal < minWood && !isGoalExhausted(data, sl, "mine:wood", gameTime)) {
             dispatchMine(data, sl, "wood", Math.min(12, Math.max(4, (minWood - woodVal + 3) / 4)),
                 "mine:wood", "Autonomous: gathering wood", gameTime);
             return;
         }
 
         // Priority 4J: Gather cobblestone / stone
-        if (cobble < minCobble && !isGoalExhausted(data, sl, "mine:stone", gameTime)) {
+        if (ZainConfig.COMMON.enableAutoResourceGathering.get()
+            && cobble < minCobble && !isGoalExhausted(data, sl, "mine:stone", gameTime)) {
             dispatchMine(data, sl, "stone", Math.min(16, minCobble - cobble),
                 "mine:stone", "Autonomous: mining cobblestone", gameTime);
             return;
         }
 
         // Priority 4K: Gather coal/fuel for torches & smelting
-        if ((fuel < minCoal || (torches < minTorches && fuel == 0))
+        if (ZainConfig.COMMON.enableAutoResourceGathering.get()
+            && (fuel < minCoal || (torches < minTorches && fuel == 0))
             && !isGoalExhausted(data, sl, "mine:coal", gameTime)) {
             dispatchMine(data, sl, "coal", Math.min(10, Math.max(4, minCoal - fuel)),
                 "mine:coal", "Autonomous: mining coal", gameTime);
             return;
         }
 
-        // Priority 4L: Progression mining (Iron -> Gold/Copper/Redstone/Lapis -> Diamonds)
+        // Priority 4L: Progression mining (Iron -> Diamonds) + auto-furnace for raw ores so tools & armor actually upgrade!
         ZainResourcePlanner.ProgressionTier tier = ZainResourcePlanner.getProgressionTier(zain);
         int pickTier = ZainResourcePlanner.getBestToolTierLevel(zain, "pickaxe");
+        int armorDef = ZainResourcePlanner.getArmorDefenseTotal(zain);
+        int rawOres = ZainResourcePlanner.countRawOres(inv);
 
-        if ((tier == ZainResourcePlanner.ProgressionTier.STONE || iron < minIron)
-            && pickTier >= 2 && !isGoalExhausted(data, sl, "mine:iron", gameTime)) {
-            dispatchMine(data, sl, "iron", Math.min(8, Math.max(4, minIron - iron)),
-                "mine:iron", "Autonomous: mining iron ore", gameTime);
+        if (rawOres > 0 && fuel > 0 && cobble >= 8
+            && !ZainResourcePlanner.hasFurnaceItem(inv)
+            && !hasFurnaceNearby(sl, zain.blockPosition(), 14)
+            && data.getGoalFailureCount("craft:furnace") < 2) {
+            dispatchCraft(data, "furnace", "craft:furnace", "Crafting furnace to smelt ores for gear upgrades");
             return;
         }
 
-        if (pickTier >= 3 && ZainResourcePlanner.countDiamond(inv) < 5
+        if (ZainConfig.COMMON.enableAutoResourceGathering.get()
+            && (tier == ZainResourcePlanner.ProgressionTier.STONE || iron < minIron || armorDef < 15 || pickTier < 3)
+            && pickTier >= 2 && ZainInventoryManager.countItem(inv, Items.RAW_IRON) < 12
+            && !isGoalExhausted(data, sl, "mine:iron", gameTime)) {
+            dispatchMine(data, sl, "iron", Math.min(12, Math.max(6, Math.max(minIron, 16) - iron)),
+                "mine:iron", "Autonomous: mining iron at Y=16 for tools & armor", gameTime);
+            return;
+        }
+
+        if (ZainConfig.COMMON.enableAutoResourceGathering.get()
+            && pickTier >= 3 && (ZainResourcePlanner.countDiamond(inv) < 12 || armorDef < 20 || pickTier < 4)
             && !isGoalExhausted(data, sl, "mine:diamond", gameTime)) {
-            dispatchMine(data, sl, "diamond", 3, "mine:diamond", "Autonomous: searching for diamonds", gameTime);
+            dispatchMine(data, sl, "diamond", 4, "mine:diamond", "Autonomous: mining diamonds at Y=-58", gameTime);
             return;
         }
 
-        if (pickTier >= 2 && ZainResourcePlanner.countRawOres(inv) < 4
+        if (ZainConfig.COMMON.enableAutoResourceGathering.get()
+            && pickTier >= 2 && ZainResourcePlanner.countRawOres(inv) < 4
             && !isGoalExhausted(data, sl, "mine:ore", gameTime)) {
             dispatchMine(data, sl, "ore", 6, "mine:ore", "Autonomous: mining nearby ores", gameTime);
             return;
         }
 
-        // Priority 4M: Adaptive 1000-day campaign objective (never rigid; asks permission for major bosses)
-        ZainCampaignManager.CampaignObjective campObj = ZainCampaignManager.evaluateNextCampaignObjective(zain, sl, data);
+        // Priority 4M: Adaptive 1000-day campaign objective (respects progressionMode: ask | auto | command | overworld)
+        String progMode = data.getProgressionMode();
+        ZainCampaignManager.CampaignObjective campObj = "overworld".equals(progMode) || "command".equals(progMode)
+            ? null
+            : ZainCampaignManager.evaluateNextCampaignObjective(zain, sl, data);
         if (campObj != null && campObj.needsApproval() && data.getPendingPermissionKey().isEmpty()
-            && owner != null && campObj.goalKey().startsWith("boss:")
-            && ZainConfig.COMMON.requirePermissionForBosses.get()) {
+            && owner != null && (campObj.goalKey().startsWith("boss:") || campObj.goalKey().contains("nether"))
+            && (ZainConfig.COMMON.requirePermissionForBosses.get() || "ask".equals(progMode))) {
             long nowMs = System.currentTimeMillis();
             if (nowMs - data.getLastProactiveNoteMs() >= ZainConfig.COMMON.proactiveChatCooldownSeconds.get() * 1000L) {
                 data.setLastProactiveNoteMs(nowMs);
                 ZainProgressionHelper.requestPermission(
                     zain, data, campObj.goalKey(), campObj.label(),
-                    "Dost, hamari tayyari achi hai — kya hum " + campObj.goalKey().replace("boss:", "") + " fight start karein?",
-                    "Friend, our gear looks ready — should we start the " + campObj.goalKey().replace("boss:", "") + " fight?",
-                    "دوست، کیا ہم باس فائٹ شروع کریں؟"
+                    "Dost, hamari tayyari achi hai — kya hum " + campObj.label() + " start karein?",
+                    "Friend, our gear looks ready — should we start: " + campObj.label() + "?",
+                    "دوست، کیا ہم " + campObj.label() + " شروع کریں؟"
                 );
                 return;
             }
@@ -424,12 +485,15 @@ public class ZainAutonomousBrainGoal extends Goal {
 
     private void maybeSendProactiveNote(ZainSavedData data, ServerPlayer owner, boolean duskOrNight, int woodVal, int food, long worldDay) {
         if (owner == null) return;
+        String verb = data.getChatVerbosity();
+        if ("minimal".equals(verb) || "quiet".equals(verb)) return;
         long now = System.currentTimeMillis();
-        long cdMs = ZainConfig.COMMON.proactiveChatCooldownSeconds.get() * 1000L;
+        long baseCdMs = ZainConfig.COMMON.proactiveChatCooldownSeconds.get() * 1000L;
+        long cdMs = "expressive".equals(verb) ? Math.max(30_000L, baseCdMs / 2L) : baseCdMs;
         if (now - data.getLastProactiveNoteMs() < cdMs) return;
         if (duskOrNight && !data.hasHome("minecraft:overworld")) {
             data.setLastProactiveNoteMs(now);
-            zain.sendLocalizedToOwner(
+            zain.sendWithVerbosity("normal",
                 "Day " + worldDay + ": Raat kareeb hai aur abhi home set nahi — safe shelter banana chahiye!",
                 "Day " + worldDay + ": Night is close and we don't have a home saved — let's secure shelter!",
                 "رات قریب ہے، محفوظ شیلٹر بنانا چاہیے!",
@@ -437,7 +501,7 @@ public class ZainAutonomousBrainGoal extends Goal {
             );
         } else if (woodVal < 8) {
             data.setLastProactiveNoteMs(now);
-            zain.sendLocalizedToOwner(
+            zain.sendWithVerbosity("normal",
                 "Wood kam ho rahi hai — main khud trees chop karne ka plan kar raha hoon.",
                 "Running low on wood — planning to chop some trees myself.",
                 "لکڑی کم ہو رہی ہے — میں خود جمع کروں گا۔",
@@ -445,7 +509,7 @@ public class ZainAutonomousBrainGoal extends Goal {
             );
         } else if (food < 4) {
             data.setLastProactiveNoteMs(now);
-            zain.sendLocalizedToOwner(
+            zain.sendWithVerbosity("normal",
                 "Food supply kam hai dost — chalo crops ya hunting dekhte hain.",
                 "Food is getting low — I'll look for crops or food sources.",
                 "کھانا کم ہے دوست — خوراک جمع کرتے ہیں۔",
@@ -455,6 +519,9 @@ public class ZainAutonomousBrainGoal extends Goal {
     }
 
     private void dispatchCraft(ZainSavedData data, String item, String goalKey, String taskLabel) {
+        ZainDecisionCycle.verifyTrackedAction(data, goalKey, zain.blockPosition(), ZainInventoryManager.countAllItems(zain.getBackpack()));
+        ZainDecisionCycle.recordDecision(data, ZainDecisionCycle.Phase.EXECUTE, goalKey, taskLabel);
+        ZainDecisionCycle.beginTrackingAction(goalKey, zain.blockPosition(), ZainInventoryManager.countAllItems(zain.getBackpack()));
         data.setActiveGoal(goalKey, item);
         zain.setAutonomousTaskActive(true);
         zain.setResumeBuildWhenGathered(false);
@@ -465,6 +532,10 @@ public class ZainAutonomousBrainGoal extends Goal {
     }
 
     private void dispatchMine(ZainSavedData data, ServerLevel sl, String target, int count, String goalKey, String taskLabel, long gameTime) {
+        int startItems = ZainInventoryManager.countAllItems(zain.getBackpack());
+        ZainDecisionCycle.verifyTrackedAction(data, goalKey, zain.blockPosition(), startItems);
+        ZainDecisionCycle.recordDecision(data, ZainDecisionCycle.Phase.EXECUTE, goalKey, taskLabel + " (" + target + " x" + count + ")");
+        ZainDecisionCycle.beginTrackingAction(goalKey, zain.blockPosition(), startItems);
         data.setActiveGoal(goalKey, target + " x" + count);
         zain.setAutonomousTaskActive(true);
         zain.setResumeBuildWhenGathered(false);
@@ -516,7 +587,7 @@ public class ZainAutonomousBrainGoal extends Goal {
         long now = System.currentTimeMillis();
         if (now - data.getLastSpontaneousChatMs() < 60_000L) return;
         data.setLastSpontaneousChatMs(now);
-        zain.sendLocalizedToOwner(romanUrdu, en, ur, mood);
+        zain.sendWithVerbosity("normal", romanUrdu, en, ur, mood);
     }
 
     private boolean hasBlockNearby(ServerLevel sl, BlockPos center, int radius, net.minecraft.world.level.block.Block block) {

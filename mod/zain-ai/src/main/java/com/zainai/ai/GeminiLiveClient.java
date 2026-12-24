@@ -28,12 +28,14 @@ public final class GeminiLiveClient {
 
     private static final int MAX_RECONNECT_ATTEMPTS = 4;
 
+    private final Object socketLock = new Object();
     private final AudioCaptureService capture = new AudioCaptureService();
     private final AudioPlaybackService playback = new AudioPlaybackService();
     private final AtomicReference<GeminiConnectionStatus> status =
         new AtomicReference<>(GeminiConnectionStatus.DISCONNECTED);
 
     private volatile WebSocketClient socket;
+    private volatile String activeApiKey = "";
     private volatile boolean setupSent = false;
     private volatile boolean setupComplete = false;
     private volatile boolean manualDisconnect = false;
@@ -107,91 +109,97 @@ public final class GeminiLiveClient {
             updateStatus(GeminiConnectionStatus.NO_API_KEY);
             return false;
         }
-        closeCurrentSocket();
-        updateStatus(GeminiConnectionStatus.CONNECTING);
-        setupSent = false;
-        setupComplete = false;
+        synchronized (socketLock) {
+            closeCurrentSocket();
+            activeApiKey = apiKey;
+            updateStatus(GeminiConnectionStatus.CONNECTING);
+            setupSent = false;
+            setupComplete = false;
 
-        try {
-            URI uri = URI.create(LIVE_WS_ENDPOINT + apiKey);
-            final WebSocketClient[] holder = new WebSocketClient[1];
-            WebSocketClient client = new WebSocketClient(uri) {
-                @Override
-                public void onOpen(ServerHandshake handshake) {
-                    if (socket != holder[0]) return;
-                    sendSetupMessage(systemInstruction);
-                    setupSent = true;
-                    // Open hardware speaker line off the WebSocket reader thread
-                    Thread t = new Thread(() -> {
+            try {
+                URI uri = URI.create(LIVE_WS_ENDPOINT + apiKey);
+                final WebSocketClient[] holder = new WebSocketClient[1];
+                WebSocketClient client = new WebSocketClient(uri) {
+                    @Override
+                    public void onOpen(ServerHandshake handshake) {
                         if (socket != holder[0]) return;
-                        boolean spkOk = playback.start();
-                        if (!spkOk && !playback.getLastError().isBlank()) {
-                            reportDiagnostic(playback.getLastError());
+                        sendSetupMessage(systemInstruction);
+                        setupSent = true;
+                        // Open hardware speaker line off the WebSocket reader thread
+                        Thread t = new Thread(() -> {
+                            if (socket != holder[0]) return;
+                            boolean spkOk = playback.start();
+                            if (!spkOk && !playback.getLastError().isBlank()) {
+                                reportDiagnostic(playback.getLastError());
+                            }
+                        }, "ZainAI-AudioInit");
+                        t.setDaemon(true);
+                        t.start();
+                    }
+
+                    @Override
+                    public void onMessage(String message) {
+                        if (socket != holder[0]) return;
+                        handleServerMessage(message);
+                    }
+
+                    @Override
+                    public void onMessage(ByteBuffer bytes) {
+                        if (socket != holder[0] || bytes == null) return;
+                        // Gemini Live API frequently sends JSON payloads as binary UTF-8 WebSocket frames!
+                        String text = StandardCharsets.UTF_8.decode(bytes.duplicate()).toString();
+                        handleServerMessage(text);
+                    }
+
+                    @Override
+                    public void onClose(int code, String reason, boolean remote) {
+                        // Ignore late close callbacks from a superseded socket during reconnect
+                        if (socket != holder[0]) return;
+                        capture.stop();
+                        playback.interruptAndClear();
+                        boolean wasReady = setupComplete;
+                        setupComplete = false;
+                        String safeReason = redactApiKey(reason, apiKey);
+                        ZainAiMod.LOGGER.info("Gemini Live closed (code={}, reason={})", code, safeReason);
+                        if (code != 1000 && !manualDisconnect) {
+                            String detail = (safeReason == null || safeReason.isBlank()) ? ("WebSocket closed (" + code + ")") : safeReason;
+                            reportDiagnostic("Voice disconnected (" + code + "): " + detail);
+                            // Do not spin-retry invalid key / bad request errors
+                            if (code == 1007 || code == 1008) {
+                                updateStatus(GeminiConnectionStatus.ERROR);
+                                return;
+                            }
                         }
-                    }, "ZainAI-AudioInit");
-                    t.setDaemon(true);
-                    t.start();
-                }
-
-                @Override
-                public void onMessage(String message) {
-                    if (socket != holder[0]) return;
-                    handleServerMessage(message);
-                }
-
-                @Override
-                public void onMessage(ByteBuffer bytes) {
-                    if (socket != holder[0] || bytes == null) return;
-                    // Gemini Live API frequently sends JSON payloads as binary UTF-8 WebSocket frames!
-                    String text = StandardCharsets.UTF_8.decode(bytes.duplicate()).toString();
-                    handleServerMessage(text);
-                }
-
-                @Override
-                public void onClose(int code, String reason, boolean remote) {
-                    // Ignore late close callbacks from a superseded socket during reconnect
-                    if (socket != holder[0]) return;
-                    capture.stop();
-                    playback.interruptAndClear();
-                    boolean wasReady = setupComplete;
-                    setupComplete = false;
-                    ZainAiMod.LOGGER.info("Gemini Live closed (code={}, reason={})", code, reason);
-                    if (code != 1000 && !manualDisconnect) {
-                        String detail = (reason == null || reason.isBlank()) ? ("WebSocket closed (" + code + ")") : reason;
-                        reportDiagnostic("Voice disconnected (" + code + "): " + detail);
-                        // Do not spin-retry invalid key / bad request errors
-                        if (code == 1007 || code == 1008) {
-                            updateStatus(GeminiConnectionStatus.ERROR);
-                            return;
+                        if (!manualDisconnect && status.get() != GeminiConnectionStatus.NO_API_KEY && (wasReady || reconnectAttempts < 2)) {
+                            scheduleReconnect();
+                        } else if (status.get() != GeminiConnectionStatus.NO_API_KEY) {
+                            updateStatus(GeminiConnectionStatus.DISCONNECTED);
                         }
                     }
-                    if (!manualDisconnect && status.get() != GeminiConnectionStatus.NO_API_KEY && (wasReady || reconnectAttempts < 2)) {
-                        scheduleReconnect();
-                    } else if (status.get() != GeminiConnectionStatus.NO_API_KEY) {
-                        updateStatus(GeminiConnectionStatus.DISCONNECTED);
-                    }
-                }
 
-                @Override
-                public void onError(Exception ex) {
-                    if (socket != holder[0]) return;
-                    String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-                    ZainAiMod.LOGGER.warn("Gemini Live error: {}", msg);
-                    reportDiagnostic("Voice error: " + msg);
-                    updateStatus(GeminiConnectionStatus.ERROR);
-                }
-            };
-            holder[0] = client;
-            socket = client;
-            socket.setConnectionLostTimeout(30);
-            socket.connect();
-            return true;
-        } catch (Exception e) {
-            String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            ZainAiMod.LOGGER.warn("Failed to open Gemini Live socket: {}", msg);
-            reportDiagnostic("Could not connect to Gemini Live: " + msg);
-            updateStatus(GeminiConnectionStatus.ERROR);
-            return false;
+                    @Override
+                    public void onError(Exception ex) {
+                        if (socket != holder[0]) return;
+                        String raw = ex == null ? "Unknown error" : (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+                        String msg = redactApiKey(raw, apiKey);
+                        ZainAiMod.LOGGER.warn("Gemini Live error: {}", msg);
+                        reportDiagnostic("Voice error: " + msg);
+                        updateStatus(GeminiConnectionStatus.ERROR);
+                    }
+                };
+                holder[0] = client;
+                socket = client;
+                socket.setConnectionLostTimeout(30);
+                socket.connect();
+                return true;
+            } catch (Exception e) {
+                String raw = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                String msg = redactApiKey(raw, apiKey);
+                ZainAiMod.LOGGER.warn("Failed to open Gemini Live socket: {}", msg);
+                reportDiagnostic("Could not connect to Gemini Live: " + msg);
+                updateStatus(GeminiConnectionStatus.ERROR);
+                return false;
+            }
         }
     }
 
@@ -219,15 +227,17 @@ public final class GeminiLiveClient {
     }
 
     private void closeCurrentSocket() {
-        capture.stop();
-        playback.stop();
-        setupSent = false;
-        setupComplete = false;
-        if (socket != null) {
-            try {
-                socket.close();
-            } catch (Exception ignored) {}
-            socket = null;
+        synchronized (socketLock) {
+            capture.stop();
+            playback.stop();
+            setupSent = false;
+            setupComplete = false;
+            if (socket != null) {
+                try {
+                    socket.close();
+                } catch (Exception ignored) {}
+                socket = null;
+            }
         }
     }
 
@@ -235,6 +245,7 @@ public final class GeminiLiveClient {
         manualDisconnect = true;
         reconnectAttempts = MAX_RECONNECT_ATTEMPTS;
         closeCurrentSocket();
+        activeApiKey = "";
         updateStatus(GeminiApiKeyProvider.hasKey()
             ? GeminiConnectionStatus.DISCONNECTED
             : GeminiConnectionStatus.NO_API_KEY);
@@ -398,6 +409,30 @@ public final class GeminiLiveClient {
             "mood", "One of: CHEERFUL, CURIOUS, FOCUSED, CAUTIOUS, WORRIED, PROUD, TIRED, PLAYFUL"));
         decls.add(makeDecl("play_emote", "Perform a physical in-world gesture so Zain reacts like a real friend.",
             "emote", "One of: WAVE, CELEBRATE, CROUCH_GREET, NOD, SHAKE_HEAD, SNEAK_GUARD, SHY, EAT"));
+        decls.add(makeDecl("set_independent_mode", "Toggle or set Zain's self-planned Independent Mode.",
+            "enabled", "true, false, or toggle"));
+        decls.add(makeDecl("set_chat_verbosity", "Change how chatty Zain is during gameplay.",
+            "level", "One of: quiet, balanced, expressive, minimal"));
+        decls.add(makeDecl("set_progression_mode", "Control Zain's autonomous Nether, enchanting, and endgame progression.",
+            "mode", "One of: ask, auto, command, overworld"));
+        decls.add(makeDecl("set_gear_mode", "Control how Zain upgrades his own gear versus sharing spares/rare materials with the player.",
+            "mode", "One of: upgrade_and_share, ask_rare, spare_player, player_first"));
+        decls.add(makeDecl("show_ore_levels", "Show Minecraft 1.20.1 optimal Y-levels for every ore.",
+            "show", "true"));
+        decls.add(makeDecl("enchant_gear", "Check nearby enchanting table, bookshelves, and anvil to enchant or repair gear.",
+            "confirm", "true"));
+        decls.add(makeDecl("save_area", "Save the player's current Builder Wand selection as a named area preset.",
+            "name", "Preset name (e.g., House Foundation, Castle Wall, Mining Area)"));
+        decls.add(makeDecl("select_area", "Load a saved Builder Wand area preset by name.",
+            "name", "Saved area preset name"));
+        decls.add(makeDecl("highlight_area", "Temporarily outline a saved Builder Wand area preset in the world.",
+            "name", "Saved area preset name"));
+        decls.add(makeDecl("list_saved_areas", "List all saved Builder Wand area presets.",
+            "show", "true"));
+        decls.add(makeDecl("run_area_task", "Run a Builder Wand area command in plain English (e.g., flatten House Foundation, fill Storage Area with cobblestone, dig 3 blocks deep, build hollow box).",
+            "command", "Area command instruction"));
+        decls.add(makeDecl("undo_area_task", "Undo/rollback the last completed Builder Wand area task.",
+            "confirm", "true"));
 
         wrapper.add("functionDeclarations", decls);
         tools.add(wrapper);
@@ -451,8 +486,11 @@ public final class GeminiLiveClient {
     }
 
     private void handleServerMessage(String json) {
+        if (json == null || json.isBlank()) return;
         try {
-            JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+            JsonElement parsed = JsonParser.parseString(json);
+            if (!parsed.isJsonObject()) return;
+            JsonObject root = parsed.getAsJsonObject();
 
             if (root.has("setupComplete")) {
                 setupComplete = true;
@@ -479,29 +517,39 @@ public final class GeminiLiveClient {
                 return;
             }
 
-            if (root.has("serverContent")) {
+            if (root.has("serverContent") && root.get("serverContent").isJsonObject()) {
                 JsonObject sc = root.getAsJsonObject("serverContent");
-                if (sc.has("interrupted") && sc.get("interrupted").getAsBoolean()) {
+                if (sc.has("interrupted") && sc.get("interrupted").isJsonPrimitive()
+                    && sc.get("interrupted").getAsBoolean()) {
                     playback.interruptAndClear();
                 }
-                if (sc.has("inputTranscription") && sc.getAsJsonObject("inputTranscription").has("text")) {
-                    String txt = sc.getAsJsonObject("inputTranscription").get("text").getAsString();
-                    if (onTranscript != null && !txt.isBlank()) onTranscript.accept("You", txt);
+                if (sc.has("inputTranscription") && sc.get("inputTranscription").isJsonObject()) {
+                    JsonObject it = sc.getAsJsonObject("inputTranscription");
+                    if (it.has("text") && it.get("text").isJsonPrimitive()) {
+                        String txt = it.get("text").getAsString();
+                        if (onTranscript != null && !txt.isBlank()) onTranscript.accept("You", txt);
+                    }
                 }
-                if (sc.has("outputTranscription") && sc.getAsJsonObject("outputTranscription").has("text")) {
-                    String txt = sc.getAsJsonObject("outputTranscription").get("text").getAsString();
-                    if (onTranscript != null && !txt.isBlank()) onTranscript.accept("Zain", txt);
+                if (sc.has("outputTranscription") && sc.get("outputTranscription").isJsonObject()) {
+                    JsonObject ot = sc.getAsJsonObject("outputTranscription");
+                    if (ot.has("text") && ot.get("text").isJsonPrimitive()) {
+                        String txt = ot.get("text").getAsString();
+                        if (onTranscript != null && !txt.isBlank()) onTranscript.accept("Zain", txt);
+                    }
                 }
-                if (sc.has("modelTurn")) {
+                if (sc.has("modelTurn") && sc.get("modelTurn").isJsonObject()) {
                     JsonObject mt = sc.getAsJsonObject("modelTurn");
-                    if (mt.has("parts")) {
+                    if (mt.has("parts") && mt.get("parts").isJsonArray()) {
                         for (JsonElement el : mt.getAsJsonArray("parts")) {
+                            if (!el.isJsonObject()) continue;
                             JsonObject part = el.getAsJsonObject();
-                            if (part.has("inlineData")) {
+                            if (part.has("inlineData") && part.get("inlineData").isJsonObject()) {
                                 JsonObject inline = part.getAsJsonObject("inlineData");
-                                if (inline.has("data")) {
-                                    byte[] pcm = Base64.getDecoder().decode(inline.get("data").getAsString());
-                                    playback.enqueue(pcm);
+                                if (inline.has("data") && inline.get("data").isJsonPrimitive()) {
+                                    try {
+                                        byte[] pcm = Base64.getDecoder().decode(inline.get("data").getAsString());
+                                        playback.enqueue(pcm);
+                                    } catch (IllegalArgumentException ignored) {}
                                 }
                             }
                         }
@@ -509,27 +557,39 @@ public final class GeminiLiveClient {
                 }
             }
 
-            if (root.has("toolCall")) {
+            if (root.has("toolCall") && root.get("toolCall").isJsonObject()) {
                 JsonObject tc = root.getAsJsonObject("toolCall");
-                if (tc.has("functionCalls")) {
+                if (tc.has("functionCalls") && tc.get("functionCalls").isJsonArray()) {
                     for (JsonElement el : tc.getAsJsonArray("functionCalls")) {
+                        if (!el.isJsonObject()) continue;
                         JsonObject call = el.getAsJsonObject();
-                        String id = call.has("id") ? call.get("id").getAsString() : "";
-                        String name = call.has("name") ? call.get("name").getAsString() : "";
-                        JsonObject args = call.has("args") ? call.getAsJsonObject("args") : new JsonObject();
-                        if (onToolCall != null) onToolCall.accept(name, args);
+                        String id = (call.has("id") && call.get("id").isJsonPrimitive()) ? call.get("id").getAsString() : "";
+                        String name = (call.has("name") && call.get("name").isJsonPrimitive()) ? call.get("name").getAsString() : "";
+                        JsonObject args = (call.has("args") && call.get("args").isJsonObject()) ? call.getAsJsonObject("args") : new JsonObject();
+                        if (onToolCall != null && !name.isBlank()) onToolCall.accept(name, args);
                         sendToolResponse(id, name,
                             "Queued " + name + " for Minecraft server check. Do NOT claim the action succeeded or items transferred until Minecraft chat confirms.");
                     }
                 }
             }
         } catch (Exception e) {
-            ZainAiMod.LOGGER.debug("Failed to parse Gemini Live frame: {}", e.getMessage());
+            ZainAiMod.LOGGER.debug("Failed to parse Gemini Live frame: {}", redactApiKey(e.getMessage(), activeApiKey));
         }
     }
 
+    private static String redactApiKey(String text, String key) {
+        if (text == null || text.isBlank()) return "";
+        String out = text;
+        if (key != null && !key.isBlank()) {
+            out = out.replace(key, "[REDACTED]");
+        }
+        out = out.replaceAll("key=[^&\\s]+", "key=[REDACTED]");
+        return out.replaceAll("AIza[0-9A-Za-z_\\-]{20,}", "[REDACTED]");
+    }
+
     private void reportDiagnostic(String message) {
-        this.lastError = message == null ? "" : message;
+        String safe = redactApiKey(message, activeApiKey);
+        this.lastError = safe == null ? "" : safe;
         if (onDiagnostic != null && !this.lastError.isBlank()) {
             onDiagnostic.accept(this.lastError);
         }

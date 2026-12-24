@@ -28,6 +28,9 @@ public final class BuildPlan {
     private final int height;
     private final int depth;
     private String dimensionId = "minecraft:overworld";
+    private boolean terrainPrepared = false;
+    private int foundationY = 0;
+    private String structureType = "building";
 
     public BuildPlan(
         String name,
@@ -85,7 +88,43 @@ public final class BuildPlan {
             this.dimensionId = dimensionId;
         }
     }
+    public boolean isTerrainPrepared() { return terrainPrepared; }
+    public void setTerrainPrepared(boolean terrainPrepared) { this.terrainPrepared = terrainPrepared; }
+    public int getFoundationY() { return foundationY; }
+    public void setFoundationY(int foundationY) { this.foundationY = foundationY; }
+    public String getStructureType() { return structureType == null || structureType.isBlank() ? "building" : structureType; }
+    public void setStructureType(String structureType) {
+        if (structureType != null && !structureType.isBlank()) {
+            this.structureType = structureType.trim().toLowerCase();
+        }
+    }
     public boolean isComplete() { return currentIndex >= steps.size(); }
+
+    public BuildPlan withRebasedOriginAndSteps(BlockPos newOrigin, List<BuildStep> newSteps, int foundationY) {
+        BuildPlan copy = new BuildPlan(name, explanation, newOrigin, newSteps, approved, previewEnabled);
+        copy.setCurrentIndex(0);
+        copy.setDimensionId(this.dimensionId);
+        copy.setTerrainPrepared(true);
+        copy.setFoundationY(foundationY);
+        copy.setStructureType(this.structureType);
+        return copy;
+    }
+
+    /** Architectural stage order: terrain -> foundation -> floor -> walls -> openings -> roof -> interior -> lighting/decor. */
+    public static int stageOrder(String layer) {
+        if (layer == null) return 3;
+        return switch (layer.trim().toLowerCase()) {
+            case "terrain", "clear", "prep" -> 0;
+            case "support", "pillar", "foundation", "path" -> 1;
+            case "floor", "garden" -> 2;
+            case "walls", "structure", "porch" -> 3;
+            case "door", "window", "openings" -> 4;
+            case "roof", "chimney" -> 5;
+            case "interior", "decor" -> 6;
+            case "lighting", "finishing" -> 7;
+            default -> 3;
+        };
+    }
 
     public BuildStep peekNextStep() {
         return currentIndex < steps.size() ? steps.get(currentIndex) : null;
@@ -171,6 +210,9 @@ public final class BuildPlan {
         tag.putBoolean("Approved", approved);
         tag.putBoolean("Preview", previewEnabled);
         tag.putString("Dimension", dimensionId);
+        tag.putBoolean("TerrainPrepared", terrainPrepared);
+        tag.putInt("FoundationY", foundationY);
+        tag.putString("StructureType", getStructureType());
         ListTag list = new ListTag();
         for (BuildStep step : steps) {
             list.add(step.toTag());
@@ -197,6 +239,15 @@ public final class BuildPlan {
         plan.setCurrentIndex(tag.getInt("Index"));
         if (tag.contains("Dimension")) {
             plan.setDimensionId(tag.getString("Dimension"));
+        }
+        if (tag.contains("TerrainPrepared")) {
+            plan.setTerrainPrepared(tag.getBoolean("TerrainPrepared"));
+        }
+        if (tag.contains("FoundationY")) {
+            plan.setFoundationY(tag.getInt("FoundationY"));
+        }
+        if (tag.contains("StructureType")) {
+            plan.setStructureType(tag.getString("StructureType"));
         }
         return plan;
     }

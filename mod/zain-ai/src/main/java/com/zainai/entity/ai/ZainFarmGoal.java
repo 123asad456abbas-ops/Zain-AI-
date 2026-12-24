@@ -56,16 +56,16 @@ public class ZainFarmGoal extends Goal {
                 long nowTick = sl.getGameTime();
                 List<ItemEntity> drops = sl.getEntitiesOfClass(
                     ItemEntity.class,
-                    new AABB(dropPickupPos).inflate(4.0),
+                    new AABB(dropPickupPos).inflate(4.5),
                     it -> it.isAlive() && it.getPersistentData().getLong("ZainDroppedUntilTick") <= nowTick
                 );
                 if (!drops.isEmpty()) {
-                    zain.getNavigation().moveTo(drops.get(0), 1.18D);
+                    zain.getNavigation().moveTo(drops.get(0), 1.26D);
                     zain.setCurrentTask("Picking up harvested crops");
                     return;
                 }
             }
-            if (pendingReplantBlock instanceof CropBlock crop && sl.isEmptyBlock(dropPickupPos)) {
+            if (pendingReplantBlock instanceof CropBlock crop && sl.hasChunkAt(dropPickupPos) && sl.isEmptyBlock(dropPickupPos)) {
                 Item seed = getSeedForCrop(pendingReplantBlock);
                 if (seed != null && ZainInventoryManager.consumeItem(zain.getBackpack(), seed, 1)) {
                     sl.setBlockAndUpdate(dropPickupPos, crop.getStateForAge(0));
@@ -76,9 +76,9 @@ public class ZainFarmGoal extends Goal {
             pickupWaitTicks = 0;
         }
 
-        if (targetCrop == null || !isMatureCrop(sl.getBlockState(targetCrop))) {
+        if (targetCrop == null || !sl.hasChunkAt(targetCrop) || !isMatureCrop(sl.getBlockState(targetCrop))) {
             if (--scanCooldown > 0) return;
-            scanCooldown = ZainConfig.COMMON.aiScanCooldownTicks.get();
+            scanCooldown = Math.max(8, ZainConfig.COMMON.aiScanCooldownTicks.get() / 2);
             targetCrop = findMatureCrop(sl, zain.blockPosition());
             if (targetCrop == null) {
                 com.zainai.data.ZainSavedData farmData = com.zainai.data.ZainSavedData.get(sl);
@@ -110,21 +110,29 @@ public class ZainFarmGoal extends Goal {
 
         double distSq = zain.distanceToSqr(targetCrop.getX() + 0.5, targetCrop.getY() + 0.5, targetCrop.getZ() + 0.5);
         if (distSq > 6.25) {
-            zain.getNavigation().moveTo(targetCrop.getX() + 0.5, targetCrop.getY(), targetCrop.getZ() + 0.5, 1.08D);
+            zain.getNavigation().moveTo(targetCrop.getX() + 0.5, targetCrop.getY(), targetCrop.getZ() + 0.5, 1.24D);
             return;
         }
 
         BlockState state = sl.getBlockState(targetCrop);
         if (state.getBlock() instanceof CropBlock crop && crop.isMaxAge(state)) {
-            ZainInventoryManager.equipBestToolForMineTarget(zain, "hoe");
             zain.swing(InteractionHand.MAIN_HAND);
             // Authentic Minecraft block break: drops fall in world to be picked up!
-            sl.destroyBlock(targetCrop, true, zain);
+            net.minecraft.world.level.block.Block.dropResources(state, sl, targetCrop, sl.getBlockEntity(targetCrop), zain, zain.getMainHandItem().copy());
+            sl.destroyBlock(targetCrop, false, zain);
+            // Replant immediately if Zain already carries a spare seed for this crop
+            Item immediateSeed = getSeedForCrop(state.getBlock());
+            if (immediateSeed != null && ZainInventoryManager.consumeItem(zain.getBackpack(), immediateSeed, 1)) {
+                sl.setBlockAndUpdate(targetCrop, crop.getStateForAge(0));
+                pendingReplantBlock = null;
+            } else {
+                pendingReplantBlock = state.getBlock();
+            }
             dropPickupPos = targetCrop.immutable();
-            pendingReplantBlock = state.getBlock();
-            pickupWaitTicks = 40;
+            pickupWaitTicks = 22;
             harvestedThisRun++;
             zain.awardSkillXp(SkillType.SURVIVAL, 10, "harvested & replanted crop");
+            zain.awardSkillXp(SkillType.FARMING, 12, "harvested & replanted crop");
             zain.setMood(ZainMood.CHEERFUL);
         }
         targetCrop = null;
@@ -132,16 +140,23 @@ public class ZainFarmGoal extends Goal {
 
     private BlockPos findMatureCrop(ServerLevel level, BlockPos center) {
         int r = Math.min(12, ZainConfig.COMMON.scanRadiusBlocks.get());
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
         for (int dx = -r; dx <= r; dx++) {
             for (int dy = -2; dy <= 2; dy++) {
                 for (int dz = -r; dz <= r; dz++) {
                     BlockPos pos = center.offset(dx, dy, dz);
                     if (!level.hasChunkAt(pos)) continue;
-                    if (isMatureCrop(level.getBlockState(pos))) return pos.immutable();
+                    if (!isMatureCrop(level.getBlockState(pos))) continue;
+                    double d = center.distSqr(pos);
+                    if (d < bestDistSq) {
+                        bestDistSq = d;
+                        best = pos.immutable();
+                    }
                 }
             }
         }
-        return null;
+        return best;
     }
 
     private boolean isMatureCrop(BlockState state) {

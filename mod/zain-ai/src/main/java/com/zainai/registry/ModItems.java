@@ -2,6 +2,7 @@ package com.zainai.registry;
 
 import com.zainai.ZainAiMod;
 import com.zainai.item.CompanionHornItem;
+import com.zainai.item.ZainBuilderWandItem;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraftforge.common.ForgeSpawnEggItem;
@@ -26,6 +27,9 @@ public final class ModItems {
     public static final RegistryObject<Item> COMPANION_HORN = ITEMS.register("companion_horn",
         () -> new CompanionHornItem(new Item.Properties().stacksTo(1)));
 
+    public static final RegistryObject<Item> BUILDER_WAND = ITEMS.register("builder_wand",
+        () -> new ZainBuilderWandItem(new Item.Properties().stacksTo(1)));
+
     private ModItems() {}
 
     @SubscribeEvent
@@ -35,6 +39,7 @@ public final class ModItems {
         }
         if (event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES) {
             event.accept(COMPANION_HORN);
+            event.accept(BUILDER_WAND);
         }
     }
 }

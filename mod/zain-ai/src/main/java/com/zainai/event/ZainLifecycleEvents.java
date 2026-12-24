@@ -44,13 +44,46 @@ public final class ZainLifecycleEvents {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
         // Wait 20 ticks so world chunks and player position are fully loaded before auto-join check
         PENDING_JOIN_TICKS.put(player.getUUID(), 20);
+        com.zainai.area.AreaTaskController.syncToPlayer(player);
+        com.zainai.entity.ai.ZainTabListManager.syncToPlayer(player);
+        ZainSavedData.get(player.serverLevel()).updateLastKnownOwnerLocation(
+            player.blockPosition(), player.level().dimension().location().toString());
+    }
+
+    @SubscribeEvent
+    public static void onLeftClickBlock(net.minecraftforge.event.entity.player.PlayerInteractEvent.LeftClickBlock event) {
+        if (event.getEntity() == null) return;
+        if (event.getItemStack().getItem() != com.zainai.registry.ModItems.BUILDER_WAND.get()) return;
+        event.setCanceled(true);
+        if (!event.getLevel().isClientSide() && event.getEntity() instanceof ServerPlayer sp) {
+            BlockPos clicked = event.getPos().immutable();
+            String dim = event.getLevel().dimension().location().toString();
+            com.zainai.area.AreaSelection sel = com.zainai.area.AreaTaskController.setPos1(sp, dim, clicked);
+            if (sel != null) {
+                com.zainai.area.AreaTaskController.sendSelectionFeedback(sp, sel, "Position 1", clicked);
+            }
+        }
     }
 
     @SubscribeEvent
     public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() != null) {
-            PENDING_JOIN_TICKS.remove(event.getEntity().getUUID());
+            UUID id = event.getEntity().getUUID();
+            PENDING_JOIN_TICKS.remove(id);
+            com.zainai.area.AreaTaskController.clearPlayerTransientState(id);
+            com.zainai.entity.ai.ZainTabListManager.onPlayerLoggedOut(id);
+            if (event.getEntity() instanceof ServerPlayer sp) {
+                com.zainai.entity.ai.ZainTpaManager.onPlayerLoggedOut(sp.serverLevel(), id);
+            }
         }
+    }
+
+    @SubscribeEvent
+    public static void onServerStopping(net.minecraftforge.event.server.ServerStoppingEvent event) {
+        if (event.getServer() != null) {
+            com.zainai.entity.ai.ZainTabListManager.removeFromAll(event.getServer());
+        }
+        com.zainai.entity.ai.ZainTabListManager.resetSessionState();
     }
 
     @SubscribeEvent
@@ -61,6 +94,7 @@ public final class ZainLifecycleEvents {
             existing.setOwner(player);
             existing.syncSnapshotToOwner();
         }
+        com.zainai.entity.ai.ZainTabListManager.syncToPlayer(player);
     }
 
     /**
@@ -168,6 +202,8 @@ public final class ZainLifecycleEvents {
 
         ServerLevel overworld = server.overworld();
         ZainSavedData data = ZainSavedData.get(overworld);
+        com.zainai.entity.ai.ZainTabListManager.tick(server);
+        com.zainai.entity.ai.ZainTpaManager.tick(server);
 
         // Auto-clear owner death waypoint when player returns near it & grant milestone advancements
         ServerPlayer onlineOwner = findOnlineOwner(server, data);
@@ -278,6 +314,8 @@ public final class ZainLifecycleEvents {
             existing.setOwner(player);
             data.setHasJoinedWorldOnce(true);
             existing.syncSnapshotToOwner();
+            com.zainai.area.AreaTaskController.syncToPlayer(player);
+            com.zainai.entity.ai.ZainTabListManager.syncToPlayer(player);
             return;
         }
 

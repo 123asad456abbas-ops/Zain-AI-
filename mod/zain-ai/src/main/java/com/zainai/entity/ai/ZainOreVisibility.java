@@ -147,6 +147,7 @@ public final class ZainOreVisibility {
                     BlockState st = level.getBlockState(pos);
                     if (st.isAir() || st.getDestroySpeed(level, pos) < 0) continue;
                     if (ZainProgressionHelper.isProtectedPlayerBlock(st)) continue;
+                    if (data.isProtectedBlock(level.dimension().location().toString(), pos)) continue;
 
                     boolean directMatch = matchesTarget(level, st, query);
                     boolean bonusOre = allowBonusValuableOre && isBonusValuableOre(st);
@@ -268,6 +269,7 @@ public final class ZainOreVisibility {
         BlockState st = level.getBlockState(pos);
         if (st.getDestroySpeed(level, pos) < 0) return false;
         if (ZainProgressionHelper.isProtectedPlayerBlock(st)) return false;
+        if (ZainSavedData.get(level).isProtectedBlock(level.dimension().location().toString(), pos)) return false;
         if (isAdjacentToLava(level, pos)) return false;
         return true;
     }

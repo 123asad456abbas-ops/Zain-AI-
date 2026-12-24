@@ -14,6 +14,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 
 import javax.swing.JFileChooser;
 import javax.swing.SwingUtilities;
@@ -32,10 +33,11 @@ import java.util.List;
  *  - Memory: Friendship score & tier, personal goals, recent memories, and all 6 Skill XP bars.
  */
 public class ZainScreen extends Screen {
-    private enum Tab { TALK, ACTIONS, BUILD, MEMORY, KEY }
+    private enum Tab { TALK, ACTIONS, BUILD, MEMORY, MODES, HUB, KEY }
 
     private static final int PANEL_W = 300;
     private static final int PANEL_H = 224;
+    private static final ResourceLocation LOGO_TEX = new ResourceLocation("zainai", "textures/gui/zain_logo.png");
 
     private Tab activeTab = Tab.TALK;
     private int left;
@@ -66,25 +68,89 @@ public class ZainScreen extends Screen {
     }
 
     private void rebuildTabWidgets() {
-        // 5 compact tabs: Talk, Actions, Build, Memory, Key
-        int tabW = 55;
+        // 7 compact tabs: Talk, Actions, Build, Memory, Modes, Hub, Key
+        int tabW = 40;
+        int gap = 2;
+        int x = left + 4;
         addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.talk"),
-            b -> switchTab(Tab.TALK)).bounds(left + 6, top + 24, tabW, 18).build());
+            b -> switchTab(Tab.TALK)).bounds(x, top + 24, tabW, 18).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.actions"),
-            b -> switchTab(Tab.ACTIONS)).bounds(left + 64, top + 24, tabW, 18).build());
+            b -> switchTab(Tab.ACTIONS)).bounds(x + (tabW + gap), top + 24, tabW, 18).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.build"),
-            b -> switchTab(Tab.BUILD)).bounds(left + 122, top + 24, tabW, 18).build());
+            b -> switchTab(Tab.BUILD)).bounds(x + (tabW + gap) * 2, top + 24, tabW, 18).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.memory"),
-            b -> switchTab(Tab.MEMORY)).bounds(left + 180, top + 24, tabW, 18).build());
+            b -> switchTab(Tab.MEMORY)).bounds(x + (tabW + gap) * 3, top + 24, tabW, 18).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.modes"),
+            b -> switchTab(Tab.MODES)).bounds(x + (tabW + gap) * 4, top + 24, tabW, 18).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.hub"),
+            b -> switchTab(Tab.HUB)).bounds(x + (tabW + gap) * 5, top + 24, tabW, 18).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.key"),
-            b -> switchTab(Tab.KEY)).bounds(left + 238, top + 24, 56, 18).build());
+            b -> switchTab(Tab.KEY)).bounds(x + (tabW + gap) * 6, top + 24, tabW, 18).build());
 
         switch (activeTab) {
             case TALK -> buildTalkTab();
             case ACTIONS -> buildActionsTab();
             case BUILD -> buildBuildTab();
             case MEMORY -> buildMemoryTab();
+            case MODES -> buildModesTab();
+            case HUB -> buildHubTab();
             case KEY -> buildKeyTab();
+        }
+    }
+
+    private void buildHubTab() {
+        int col1 = left + 10;
+        int col2 = left + 104;
+        int col3 = left + 198;
+        int bw = 92;
+        int bh = 18;
+        int y0 = top + 98;
+        int step = 21;
+
+        // Row 1: Pause / Resume / Refresh
+        addRenderableWidget(Button.builder(Component.literal("Pause"),
+            b -> runServerSlash("zain pause")).bounds(col1, y0, bw, bh).build());
+        addRenderableWidget(Button.builder(Component.literal("Resume"),
+            b -> runServerSlash("zain resume")).bounds(col2, y0, bw, bh).build());
+        addRenderableWidget(Button.builder(Component.literal("Sync Live"),
+            b -> ModNetwork.CHANNEL.sendToServer(new C2SRequestSyncPacket())).bounds(col3, y0, bw, bh).build());
+
+        // Row 2: Expedition / Trade / Survival
+        addRenderableWidget(Button.builder(Component.literal("Expedition"),
+            b -> runServerSlash("zain expedition report")).bounds(col1, y0 + step, bw, bh).build());
+        addRenderableWidget(Button.builder(Component.literal("Trade Scan"),
+            b -> runServerSlash("zain trade scan")).bounds(col2, y0 + step, bw, bh).build());
+        addRenderableWidget(Button.builder(Component.literal("Survival"),
+            b -> runServerSlash("zain survival status")).bounds(col3, y0 + step, bw, bh).build());
+
+        // Row 3: Dimension / Transport / Redstone
+        addRenderableWidget(Button.builder(Component.literal("Dimensions"),
+            b -> runServerSlash("zain dimension status")).bounds(col1, y0 + step * 2, bw, bh).build());
+        addRenderableWidget(Button.builder(Component.literal("Transport"),
+            b -> runServerSlash("zain transport compare")).bounds(col2, y0 + step * 2, bw, bh).build());
+        addRenderableWidget(Button.builder(Component.literal("Redstone"),
+            b -> runServerSlash("zain redstone scan")).bounds(col3, y0 + step * 2, bw, bh).build());
+
+        // Row 4: Treasure / Recovery / Team
+        addRenderableWidget(Button.builder(Component.literal("Treasure"),
+            b -> runServerSlash("zain treasure status")).bounds(col1, y0 + step * 3, bw, bh).build());
+        addRenderableWidget(Button.builder(Component.literal("Recovery"),
+            b -> runServerSlash("zain recovery report")).bounds(col2, y0 + step * 3, bw, bh).build());
+        addRenderableWidget(Button.builder(Component.literal("Team Report"),
+            b -> runServerSlash("zain team report")).bounds(col3, y0 + step * 3, bw, bh).build());
+
+        // Row 5: Kingdom / Brain Report / Home
+        addRenderableWidget(Button.builder(Component.literal("Kingdom"),
+            b -> runServerSlash("zain kingdom")).bounds(col1, y0 + step * 4, bw, bh).build());
+        addRenderableWidget(Button.builder(Component.literal("Go Home"),
+            b -> sendCmd(C2SZainCommandPacket.Action.GO_HOME, "")).bounds(col2, y0 + step * 4, bw, bh).build());
+        addRenderableWidget(Button.builder(Component.literal("Journal"),
+            b -> runServerSlash("zain journal")).bounds(col3, y0 + step * 4, bw, bh).build());
+    }
+
+    private void runServerSlash(String cmdNoSlash) {
+        if (this.minecraft != null && this.minecraft.player != null && this.minecraft.player.connection != null) {
+            this.minecraft.player.connection.sendCommand(cmdNoSlash);
         }
     }
 
@@ -166,43 +232,176 @@ public class ZainScreen extends Screen {
     }
 
     private void buildBuildTab() {
-        buildPromptInput = new EditBox(this.font, left + 12, top + 52, PANEL_W - 24, 18, Component.literal("Design prompt"));
-        buildPromptInput.setMaxLength(160);
-        buildPromptInput.setHint(Component.literal("e.g. cozy cottage, watchtower, night shelter"));
-        addRenderableWidget(buildPromptInput);
+        int col1 = left + 12;
+        int hw = 134;
+        int col2 = left + 154;
 
-        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.pick_image"),
-            b -> openFilePicker(false)).bounds(left + 12, top + 76, 88, 20).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.pick_frames"),
-            b -> openFilePicker(true)).bounds(left + 106, top + 76, 88, 20).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.analyze"),
-            b -> ClientZainCache.analyzeSelectedMediaAsync(buildPromptInput.getValue())).bounds(left + 200, top + 76, 88, 20).build());
-
-        addRenderableWidget(Button.builder(Component.literal("Quick Shelter"),
-            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "shelter")).bounds(left + 12, top + 102, 72, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("Cottage"),
-            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "cottage")).bounds(left + 88, top + 102, 66, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("Tower"),
-            b -> sendCmd(C2SZainCommandPacket.Action.REQUEST_BUILD, "watchtower")).bounds(left + 158, top + 102, 64, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("Clear"),
+        addRenderableWidget(Button.builder(Component.literal("Saved Areas (B)"),
+            b -> BuilderPresetsScreen.openIfAllowed()).bounds(col1, top + 52, hw, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Give Builder Wand"),
             b -> {
-                ClientZainCache.selectedMediaFiles.clear();
-                ClientZainCache.analyzeStatus = "Cleared selected media.";
-            }).bounds(left + 226, top + 102, 62, 18).build());
+                if (this.minecraft != null && this.minecraft.player != null) {
+                    this.minecraft.player.connection.sendCommand("zain wand");
+                }
+            }).bounds(col2, top + 52, hw, 20).build());
 
-        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.approve_build"),
-            b -> ModNetwork.CHANNEL.sendToServer(new C2SZainBuildActionPacket(C2SZainBuildActionPacket.Action.APPROVE)))
-            .bounds(left + 12, top + PANEL_H - 28, 134, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Flatten"),
+            b -> sendAreaCmd("flatten")).bounds(col1, top + 78, 66, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Fill"),
+            b -> sendAreaCmd("fill with cobblestone")).bounds(col1 + 69, top + 78, 65, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Dig 3"),
+            b -> sendAreaCmd("dig 3 blocks deep")).bounds(col2, top + 78, 66, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Hollow"),
+            b -> sendAreaCmd("build hollow box")).bounds(col2 + 69, top + 78, 65, 18).build());
 
-        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.btn.cancel_build"),
-            b -> ModNetwork.CHANNEL.sendToServer(new C2SZainBuildActionPacket(C2SZainBuildActionPacket.Action.CANCEL)))
-            .bounds(left + 154, top + PANEL_H - 28, 134, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Wall"),
+            b -> sendAreaCmd("build wall")).bounds(col1, top + 100, 66, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Roof"),
+            b -> sendAreaCmd("build roof")).bounds(col1 + 69, top + 100, 65, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Undo"),
+            b -> ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+                com.zainai.network.C2SAreaPresetActionPacket.Action.UNDO_LAST, "", "")))
+            .bounds(col2, top + 100, 66, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Reset"),
+            b -> sendAreaCmd("reset selection")).bounds(col2 + 69, top + 100, 65, 18).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Confirm Area"),
+            b -> ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+                com.zainai.network.C2SAreaPresetActionPacket.Action.TASK_CONFIRM, "", "")))
+            .bounds(col1, top + PANEL_H - 28, 88, 20).build());
+        addRenderableWidget(Button.builder(
+            Component.literal("PAUSED".equals(ClientZainCache.areaTaskStatus) ? "Resume" : "Pause"),
+            b -> ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+                "PAUSED".equals(ClientZainCache.areaTaskStatus)
+                    ? com.zainai.network.C2SAreaPresetActionPacket.Action.TASK_RESUME
+                    : com.zainai.network.C2SAreaPresetActionPacket.Action.TASK_PAUSE, "", "")))
+            .bounds(left + 106, top + PANEL_H - 28, 88, 20).build());
+        addRenderableWidget(Button.builder(Component.literal("Stop Task"),
+            b -> ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+                com.zainai.network.C2SAreaPresetActionPacket.Action.TASK_STOP, "", "")))
+            .bounds(left + 200, top + PANEL_H - 28, 88, 20).build());
+    }
+
+    private void sendAreaCmd(String cmd) {
+        ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+            com.zainai.network.C2SAreaPresetActionPacket.Action.RUN_CHAT_COMMAND, "", cmd));
     }
 
     private void buildMemoryTab() {
         addRenderableWidget(Button.builder(Component.literal("Refresh"),
             b -> ModNetwork.CHANNEL.sendToServer(new C2SRequestSyncPacket()))
             .bounds(left + PANEL_W - 76, top + PANEL_H - 26, 66, 18).build());
+    }
+
+    private void buildModesTab() {
+        int col1 = left + 12;
+        int col2 = left + 154;
+        int hw = 134;
+
+        addRenderableWidget(Button.builder(
+            Component.literal("Independent: " + (ClientZainCache.independentMode ? "ON" : "OFF")),
+            b -> {
+                boolean next = !ClientZainCache.independentMode;
+                ClientZainCache.independentMode = next;
+                sendCmd(C2SZainCommandPacket.Action.SET_INDEPENDENT, next ? "on" : "off");
+                switchTab(Tab.MODES);
+            }).bounds(col1, top + 58, hw, 20).build());
+
+        addRenderableWidget(Button.builder(
+            Component.literal("Chat: " + formatChatLabel(ClientZainCache.chatVerbosity)),
+            b -> {
+                String next = cycleValue(ClientZainCache.chatVerbosity,
+                    new String[] { "quiet", "balanced", "expressive", "minimal" });
+                ClientZainCache.chatVerbosity = next;
+                sendCmd(C2SZainCommandPacket.Action.SET_CHAT_VERBOSITY, next);
+                switchTab(Tab.MODES);
+            }).bounds(col2, top + 58, hw, 20).build());
+
+        addRenderableWidget(Button.builder(
+            Component.literal("Prog: " + formatProgLabel(ClientZainCache.progressionMode)),
+            b -> {
+                String next = cycleValue(ClientZainCache.progressionMode,
+                    new String[] { "ask", "auto", "command", "overworld" });
+                ClientZainCache.progressionMode = next;
+                sendCmd(C2SZainCommandPacket.Action.SET_PROGRESSION_MODE, next);
+                switchTab(Tab.MODES);
+            }).bounds(col1, top + 82, hw, 20).build());
+
+        addRenderableWidget(Button.builder(
+            Component.literal("Gear: " + formatGearLabel(ClientZainCache.gearShareMode)),
+            b -> {
+                String next = cycleValue(ClientZainCache.gearShareMode,
+                    new String[] { "upgrade_and_share", "ask_rare", "spare_player", "player_first" });
+                ClientZainCache.gearShareMode = next;
+                sendCmd(C2SZainCommandPacket.Action.SET_GEAR_MODE, next);
+                switchTab(Tab.MODES);
+            }).bounds(col2, top + 82, hw, 20).build());
+
+        addRenderableWidget(Button.builder(
+            Component.literal("Preset: " + formatPresetLabel(ClientZainCache.playstylePreset)),
+            b -> {
+                String next = cycleValue(ClientZainCache.playstylePreset,
+                    new String[] { "balanced", "builder", "fighter" });
+                ClientZainCache.playstylePreset = next;
+                sendCmd(C2SZainCommandPacket.Action.SET_PRESET, next);
+                switchTab(Tab.MODES);
+            }).bounds(col1, top + 106, PANEL_W - 24, 20).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Ore Y-Levels"),
+            b -> sendCmd(C2SZainCommandPacket.Action.SHOW_ORE_GUIDE, ""))
+            .bounds(col1, top + 132, hw, 20).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Enchant / Repair"),
+            b -> sendCmd(C2SZainCommandPacket.Action.ENCHANT_GEAR, ""))
+            .bounds(col2, top + 132, hw, 20).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Refresh Status"),
+            b -> ModNetwork.CHANNEL.sendToServer(new C2SRequestSyncPacket()))
+            .bounds(left + PANEL_W - 102, top + PANEL_H - 26, 92, 18).build());
+    }
+
+    private static String cycleValue(String current, String[] options) {
+        for (int i = 0; i < options.length; i++) {
+            if (options[i].equalsIgnoreCase(current)) {
+                return options[(i + 1) % options.length];
+            }
+        }
+        return options[0];
+    }
+
+    private static String formatChatLabel(String mode) {
+        return switch (mode == null ? "balanced" : mode) {
+            case "quiet" -> "Quiet";
+            case "expressive" -> "Expressive";
+            case "minimal" -> "Minimal";
+            default -> "Balanced";
+        };
+    }
+
+    private static String formatProgLabel(String mode) {
+        return switch (mode == null ? "ask" : mode) {
+            case "auto" -> "Auto";
+            case "command" -> "Command";
+            case "overworld" -> "Overworld";
+            default -> "Ask";
+        };
+    }
+
+    private static String formatGearLabel(String mode) {
+        return switch (mode == null ? "upgrade_and_share" : mode) {
+            case "ask_rare" -> "Ask Rare";
+            case "spare_player" -> "Spare";
+            case "player_first" -> "Player 1st";
+            default -> "Up+Share";
+        };
+    }
+
+    private static String formatPresetLabel(String mode) {
+        return switch (mode == null ? "balanced" : mode) {
+            case "builder" -> "Builder";
+            case "fighter" -> "Fighter";
+            default -> "Balanced";
+        };
     }
 
     private void buildKeyTab() {
@@ -290,7 +489,8 @@ public class ZainScreen extends Screen {
                     List<java.nio.file.Path> imgs = stream
                         .filter(p -> {
                             String n = p.getFileName().toString().toLowerCase();
-                            return n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".webp");
+                            return n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".webp")
+                                || n.endsWith(".gif") || n.endsWith(".bmp") || n.endsWith(".tif") || n.endsWith(".tiff");
                         })
                         .sorted()
                         .limit(8)
@@ -315,11 +515,15 @@ public class ZainScreen extends Screen {
         new Thread(() -> {
             try {
                 try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
-                    org.lwjgl.PointerBuffer filters = stack.mallocPointer(9);
+                    org.lwjgl.PointerBuffer filters = stack.mallocPointer(13);
                     filters.put(stack.UTF8("*.png"));
                     filters.put(stack.UTF8("*.jpg"));
                     filters.put(stack.UTF8("*.jpeg"));
                     filters.put(stack.UTF8("*.webp"));
+                    filters.put(stack.UTF8("*.gif"));
+                    filters.put(stack.UTF8("*.bmp"));
+                    filters.put(stack.UTF8("*.tif"));
+                    filters.put(stack.UTF8("*.tiff"));
                     filters.put(stack.UTF8("*.mp4"));
                     filters.put(stack.UTF8("*.mov"));
                     filters.put(stack.UTF8("*.mkv"));
@@ -334,7 +538,7 @@ public class ZainScreen extends Screen {
                         title,
                         System.getProperty("user.home") + File.separator,
                         filters,
-                        "Images & Videos (PNG, JPG, WEBP, MP4, MOV, MKV, WEBM, AVI)",
+                        "Images & Videos (PNG, JPG, WEBP, GIF, BMP, TIFF, MP4, MOV, MKV, WEBM, AVI)",
                         multiple
                     );
                     if (picked != null && !picked.isBlank()) {
@@ -372,8 +576,8 @@ public class ZainScreen extends Screen {
                     chooser.setMultiSelectionEnabled(multiple);
                     chooser.setDialogTitle(multiple ? "Select Video Frames or MP4" : "Select Reference Image or Video");
                     chooser.setFileFilter(new FileNameExtensionFilter(
-                        "Images & Videos (PNG, JPG, WEBP, MP4, MOV, MKV, WEBM, AVI)",
-                        "png", "jpg", "jpeg", "webp", "mp4", "mov", "mkv", "webm", "avi"
+                        "Images & Videos (PNG, JPG, WEBP, GIF, BMP, TIFF, MP4, MOV, MKV, WEBM, AVI)",
+                        "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "mp4", "mov", "mkv", "webm", "avi"
                     ));
                     int res = chooser.showOpenDialog(null);
                     if (res == JFileChooser.APPROVE_OPTION) {
@@ -412,8 +616,11 @@ public class ZainScreen extends Screen {
         g.renderOutline(left, top, PANEL_W, PANEL_H, 0xFF334155);
         g.fill(left, top, left + PANEL_W, top + 20, 0xFF1E293B);
 
-        // Title & live API status badge
-        g.drawString(this.font, Component.translatable("gui.zainai.title"), left + 10, top + 6, 0xFFE2E8F0, false);
+        // Title, official logo icon & live API status badge
+        com.mojang.blaze3d.systems.RenderSystem.enableBlend();
+        com.mojang.blaze3d.systems.RenderSystem.defaultBlendFunc();
+        g.blit(LOGO_TEX, left + 6, top + 2, 0.0f, 0.0f, 16, 16, 16, 16);
+        g.drawString(this.font, Component.translatable("gui.zainai.title"), left + 25, top + 6, 0xFFE2E8F0, false);
         GeminiConnectionStatus st = ClientZainCache.getConnectionStatus();
         int statusColor = switch (st) {
             case LIVE_VOICE_ACTIVE -> 0xFF34D399;
@@ -430,10 +637,52 @@ public class ZainScreen extends Screen {
             case ACTIONS -> renderActionsContent(g);
             case BUILD -> renderBuildContent(g);
             case MEMORY -> renderMemoryContent(g);
+            case MODES -> renderModesContent(g);
+            case HUB -> renderHubContent(g);
             case KEY -> renderKeyContent(g);
         }
 
         super.render(g, mouseX, mouseY, partialTick);
+    }
+
+    private void renderHubContent(GuiGraphics g) {
+        g.fill(left + 10, top + 46, left + PANEL_W - 10, top + 93, 0xAA0B1120);
+        String line1 = String.format("HP %.0f/%.0f | Food %d | Bond %d | %s",
+            ClientZainCache.health, ClientZainCache.maxHealth,
+            ClientZainCache.foodLevel, ClientZainCache.friendship,
+            ClientZainCache.state.getLabel());
+        g.drawString(this.font, line1, left + 15, top + 51, 0xFF6EE7B7, false);
+
+        String loc = ClientZainCache.hasZainLocation
+            ? String.format("Pos: %d, %d, %d (%s)",
+                Math.round(ClientZainCache.zainX),
+                Math.round(ClientZainCache.zainY),
+                Math.round(ClientZainCache.zainZ),
+                shortDim(ClientZainCache.zainDimension))
+            : "Pos: waiting for sync";
+        g.drawString(this.font, loc, left + 15, top + 62, 0xFF93C5FD, false);
+
+        String task = "Task: " + (ClientZainCache.currentTask == null ? "idle" : ClientZainCache.currentTask);
+        if (task.length() > 44) task = task.substring(0, 41) + "...";
+        g.drawString(this.font, task, left + 15, top + 73, 0xFFE2E8F0, false);
+
+        String flags = "Auto:" + (ClientZainCache.autonomous ? "ON" : "OFF")
+            + " Ind:" + (ClientZainCache.independentMode ? "ON" : "OFF")
+            + " Areas:" + ClientZainCache.savedAreaPresets.size()
+            + " Q:" + ClientZainCache.areaQueueCount;
+        g.drawString(this.font, flags, left + 15, top + 83, 0xFFFDE68A, false);
+
+        g.drawString(this.font, "Live reports run in chat.",
+            left + 12, top + 206, 0xFF94A3B8, false);
+        String credit = "by TracerGaming";
+        g.drawString(this.font, credit,
+            left + PANEL_W - this.font.width(credit) - 12, top + 206, 0xFF64748B, false);
+    }
+
+    private static String shortDim(String dimId) {
+        if (dimId == null || dimId.isBlank()) return "overworld";
+        int idx = dimId.indexOf(':');
+        return idx >= 0 ? dimId.substring(idx + 1) : dimId;
     }
 
     private void renderTalkContent(GuiGraphics g) {
@@ -493,56 +742,35 @@ public class ZainScreen extends Screen {
     }
 
     private void renderBuildContent(GuiGraphics g) {
-        int y = top + 125;
-        String pickedSummary = ClientZainCache.selectedMediaFiles.isEmpty()
-            ? "None"
-            : (ClientZainCache.selectedMediaFiles.size() == 1
-                ? ClientZainCache.selectedMediaFiles.get(0).getFileName().toString()
-                : ClientZainCache.selectedMediaFiles.size() + " files");
-        String mediaLine = "Media: " + pickedSummary;
-        if (mediaLine.length() > 46) mediaLine = mediaLine.substring(0, 43) + "...";
-        g.drawString(this.font, mediaLine, left + 12, y, 0xFFCBD5E1, false);
-        y += 11;
-        if (!ClientZainCache.analyzeStatus.isEmpty()) {
-            String s = ClientZainCache.analyzeStatus;
-            if (s.length() > 46) s = s.substring(0, 43) + "...";
-            g.drawString(this.font, s, left + 12, y, 0xFFFDE68A, false);
-            y += 11;
-        }
-        boolean hasVideo = ClientZainCache.selectedMediaFiles.stream()
-            .anyMatch(com.zainai.building.VideoFrameExtractor::isVideoFile);
-        if (hasVideo && !com.zainai.building.VideoFrameExtractor.isFfmpegAvailable()) {
-            g.drawString(this.font, "Note: install ffmpeg for MP4 (or use PNG/JPG).", left + 12, y, 0xFFFCA5A5, false);
-            y += 11;
-        }
-        BuildPlan plan = ClientZainCache.activeBuildPlan;
-        if (plan != null) {
-            g.drawString(this.font, plan.toSummaryLine(), left + 12, y, 0xFF6EE7B7, false);
-            y += 11;
-            int clears = plan.countDestructiveSteps();
-            if (clears > 0) {
-                g.drawString(this.font, "Warning: clears " + clears + " block(s) — confirm first.",
-                    left + 12, y, 0xFFFCA5A5, false);
-                y += 11;
-            }
-            String mats = "Materials: " + plan.toMaterialSummary();
-            if (mats.length() > 46) mats = mats.substring(0, 43) + "...";
-            g.drawString(this.font, mats, left + 12, y, 0xFF94A3B8, false);
-            y += 11;
-            String missing = ClientZainCache.getPreApprovalShortageSummary(plan);
-            if (!missing.isEmpty()) {
-                String warn = "Shortage: " + missing;
-                if (warn.length() > 46) warn = warn.substring(0, 43) + "...";
-                g.drawString(this.font, warn, left + 12, y, 0xFFFBBF24, false);
-                y += 11;
-            }
-            String exp = plan.getExplanation();
-            if (!exp.isEmpty()) {
-                if (exp.length() > 46) exp = exp.substring(0, 43) + "...";
-                g.drawString(this.font, exp, left + 12, y, 0xFFE2E8F0, false);
-            }
+        int y = top + 126;
+        g.drawString(this.font, "Builder Wand & Saved Areas", left + 12, y, 0xFF93C5FD, false);
+        y += 12;
+        if (ClientZainCache.hasAreaPos1 && ClientZainCache.hasAreaPos2) {
+            var p1 = ClientZainCache.areaPos1;
+            var p2 = ClientZainCache.areaPos2;
+            int w = Math.abs(p1.getX() - p2.getX()) + 1;
+            int h = Math.abs(p1.getY() - p2.getY()) + 1;
+            int l = Math.abs(p1.getZ() - p2.getZ()) + 1;
+            String sel = String.format("Sel: %dx%dx%d (%d blocks)", w, h, l, (long) w * h * l);
+            g.drawString(this.font, sel, left + 12, y, 0xFF6EE7B7, false);
+        } else if (ClientZainCache.hasAreaPos1 || ClientZainCache.hasAreaPos2) {
+            g.drawString(this.font, "Select the other corner with Wand.", left + 12, y, 0xFFFDE68A, false);
         } else {
-            g.drawString(this.font, "Pick or drag-drop PNG/JPG/WEBP/MP4 from your PC.", left + 12, y, 0xFF94A3B8, false);
+            g.drawString(this.font, "Left=Pos1 | Right=Pos2 | Shift+R=Reset", left + 12, y, 0xFF94A3B8, false);
+        }
+        y += 12;
+        String presetLine = "Saved: " + ClientZainCache.savedAreaPresets.size()
+            + " | Queue: " + ClientZainCache.areaQueueCount
+            + " | Undo: " + ClientZainCache.areaUndoCount;
+        g.drawString(this.font, presetLine, left + 12, y, 0xFFCBD5E1, false);
+        y += 12;
+        if (ClientZainCache.hasAreaTask) {
+            String t = ClientZainCache.areaTaskName + " [" + ClientZainCache.areaTaskStatus + "] "
+                + ClientZainCache.areaDoneOps + "/" + ClientZainCache.areaTotalOps;
+            if (t.length() > 46) t = t.substring(0, 43) + "...";
+            g.drawString(this.font, t, left + 12, y, 0xFF38BDF8, false);
+        } else {
+            g.drawString(this.font, "Chat: flatten, fill, dig, wall, hollow, roof", left + 12, y, 0xFF64748B, false);
         }
     }
 
@@ -552,22 +780,27 @@ public class ZainScreen extends Screen {
             "Friendship: " + ClientZainCache.friendship + "/1000 (" + tier + ")",
             left + 12, top + 48, 0xFFFCD34D, false);
 
-        int y = top + 62;
-        for (SkillType st : SkillType.values()) {
+        SkillType[] allSkills = SkillType.values();
+        int colW = 140;
+        int startY = top + 62;
+        for (int i = 0; i < allSkills.length; i++) {
+            SkillType st = allSkills[i];
+            int col = i / 5;
+            int row = i % 5;
+            int sx = left + 12 + col * colW;
+            int sy = startY + row * 12;
             int lvl = ClientZainCache.skills.getLevel(st);
             int cur = ClientZainCache.skills.getXpIntoCurrentLevel(st);
             int req = Math.max(1, ClientZainCache.skills.getXpRequiredForNext(st));
             g.drawString(this.font,
-                Component.translatable(st.getTranslationKey()).getString() + " Lv" + lvl,
-                left + 12, y, 0xFFE2E8F0, false);
-            int bx = left + 105;
-            int bw = 180;
-            g.fill(bx, y + 1, bx + bw, y + 7, 0xFF1E293B);
-            g.fill(bx, y + 1, bx + (bw * cur) / req, y + 7, 0xFF34D399);
-            y += 11;
+                Component.translatable(st.getTranslationKey()).getString() + " " + lvl,
+                sx, sy, 0xFFE2E8F0, false);
+            int bx = sx + 66;
+            int bw = 64;
+            g.fill(bx, sy + 1, bx + bw, sy + 7, 0xFF1E293B);
+            g.fill(bx, sy + 1, bx + (bw * cur) / req, sy + 7, 0xFF34D399);
         }
-
-        y += 4;
+        int y = startY + 5 * 12 + 4;
         if (!ClientZainCache.landmarks.isEmpty()) {
             String lm = "Landmark: " + ClientZainCache.landmarks.get(ClientZainCache.landmarks.size() - 1);
             if (lm.length() > 46) lm = lm.substring(0, 43) + "...";
@@ -590,6 +823,24 @@ public class ZainScreen extends Screen {
             g.drawString(this.font, txt, left + 12, y, 0xFFCBD5E1, false);
             y += 10;
         }
+    }
+
+    private void renderModesContent(GuiGraphics g) {
+        g.drawString(this.font, "Companion Modes & Automation", left + 12, top + 46, 0xFF93C5FD, false);
+
+        g.fill(left + 10, top + 158, left + PANEL_W - 10, top + 194, 0xAA0B1120);
+        g.drawString(this.font, "Workstation Timers:", left + 15, top + 162, 0xFFFCD34D, false);
+        String timers = (ClientZainCache.activeJobsSummary == null || ClientZainCache.activeJobsSummary.isBlank())
+            ? "none active"
+            : ClientZainCache.activeJobsSummary;
+        if (timers.length() > 44) timers = timers.substring(0, 41) + "...";
+        g.drawString(this.font, timers, left + 15, top + 174, 0xFF6EE7B7, false);
+
+        String summary = String.format("Ind:%s | Chat:%s | Prog:%s",
+            ClientZainCache.independentMode ? "ON" : "OFF",
+            formatChatLabel(ClientZainCache.chatVerbosity),
+            formatProgLabel(ClientZainCache.progressionMode));
+        g.drawString(this.font, summary, left + 12, top + 201, 0xFF94A3B8, false);
     }
 
     private void renderKeyContent(GuiGraphics g) {
@@ -629,7 +880,7 @@ public class ZainScreen extends Screen {
                 return true;
             }
             if (activeTab == Tab.BUILD && buildPromptInput != null && buildPromptInput.isFocused()) {
-                ClientZainCache.analyzeSelectedMediaAsync(buildPromptInput.getValue());
+                triggerBuildAnalyze();
                 return true;
             }
             if (activeTab == Tab.KEY && apiKeyInput != null && apiKeyInput.isFocused()) {
@@ -640,6 +891,15 @@ public class ZainScreen extends Screen {
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
+    private void triggerBuildAnalyze() {
+        String val = buildPromptInput != null ? buildPromptInput.getValue().trim() : "";
+        if (com.zainai.building.VideoTutorialFetcher.isHttpUrl(val)) {
+            ClientZainCache.analyzeVideoTutorialUrlAsync(val, "");
+        } else {
+            ClientZainCache.analyzeSelectedMediaAsync(val);
+        }
+    }
+
     @Override
     public void onFilesDrop(List<Path> paths) {
         if (paths == null || paths.isEmpty()) return;
@@ -648,6 +908,7 @@ public class ZainScreen extends Screen {
                 if (!java.nio.file.Files.isRegularFile(p)) return false;
                 String n = p.getFileName().toString().toLowerCase();
                 return n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".webp")
+                    || n.endsWith(".gif") || n.endsWith(".bmp") || n.endsWith(".tif") || n.endsWith(".tiff")
                     || n.endsWith(".mp4") || n.endsWith(".mov") || n.endsWith(".mkv")
                     || n.endsWith(".webm") || n.endsWith(".avi");
             })
@@ -663,7 +924,7 @@ public class ZainScreen extends Screen {
                 switchTab(Tab.BUILD);
             }
         } else {
-            ClientZainCache.analyzeStatus = "Unsupported file. Use PNG/JPG/WEBP/MP4/MOV/MKV/WEBM.";
+            ClientZainCache.analyzeStatus = "Unsupported file. Use PNG/JPG/WEBP/GIF/BMP/TIFF/MP4/MOV/MKV/WEBM.";
         }
     }
 

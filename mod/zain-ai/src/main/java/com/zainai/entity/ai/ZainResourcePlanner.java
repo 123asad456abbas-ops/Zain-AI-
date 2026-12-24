@@ -7,6 +7,8 @@ import net.minecraft.tags.ItemTags;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ArmorItem;
+import net.minecraft.world.item.ArmorMaterial;
+import net.minecraft.world.item.ArmorMaterials;
 import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.HoeItem;
@@ -301,10 +303,11 @@ public final class ZainResourcePlanner {
             return 1;
         }
         if (item instanceof ArmorItem armor) {
-            int def = armor.getDefense();
-            if (def >= 8) return 4;
-            if (def >= 6) return 3;
-            if (def >= 3) return 2;
+            ArmorMaterial mat = armor.getMaterial();
+            if (mat == ArmorMaterials.NETHERITE) return 5;
+            if (mat == ArmorMaterials.DIAMOND) return 4;
+            if (mat == ArmorMaterials.IRON) return 3;
+            if (mat == ArmorMaterials.CHAIN) return 2;
             return 1;
         }
         return 0;
@@ -356,7 +359,14 @@ public final class ZainResourcePlanner {
      * are ALREADY present inside Zain's backpack. Returns null if nothing useful can be crafted right now.
      */
     public static String pickNextCraftableUpgrade(ZainEntity zain) {
+        return pickNextCraftableUpgrade(zain, "upgrade_and_share");
+    }
+
+    public static String pickNextCraftableUpgrade(ZainEntity zain, String gearShareMode) {
         SimpleContainer inv = zain.getBackpack();
+        String mode = gearShareMode == null ? "upgrade_and_share" : gearShareMode.trim().toLowerCase(Locale.ROOT);
+        boolean allowRareSelfUpgrade = !"ask_rare".equals(mode)
+            && (!"player_first".equals(mode) || countDiamond(inv) >= 16);
         int lowDur = ZainConfig.COMMON.lowToolDurabilityThreshold.get();
         int woodVal = countAllWoodValue(inv);
         int planks = countAllPlanks(inv);
@@ -367,31 +377,35 @@ public final class ZainResourcePlanner {
         int fuel = countFuel(inv);
         int torches = countTorches(inv);
 
-        // Need basic planks/sticks first if we have logs but no sticks
-        if (planks < 4 && countAllLogs(inv) >= 1) return "plank";
-        if (sticks < 2 && woodVal >= 2 && (isMissingOrDamagedTool(zain, "pickaxe", lowDur)
-            || isMissingOrDamagedTool(zain, "axe", lowDur)
-            || isMissingOrDamagedTool(zain, "sword", lowDur)
-            || (fuel > 0 && torches < ZainConfig.COMMON.minTorchTarget.get()))) {
-            return "stick";
-        }
-
-        // 1. Torches if low and materials ready
-        if (torches < ZainConfig.COMMON.minTorchTarget.get() && sticks >= 1 && fuel >= 1) {
+        // 1. Torches if low and materials ready (logs/planks auto-convert to sticks inside ZainCraftGoal!)
+        if (torches < ZainConfig.COMMON.minTorchTarget.get() && (sticks >= 1 || woodVal >= 2) && fuel >= 1) {
             return "torch";
         }
 
-        // 2. Replace missing or nearly-broken essential tools
-        if (isMissingOrDamagedTool(zain, "pickaxe", lowDur) && sticks >= 2 && (diamond >= 3 || iron >= 3 || cobble >= 3 || woodVal >= 3)) {
+        // 2. Replace missing or nearly-broken essential tools (sticks auto-craft from woodVal)
+        if (isMissingOrDamagedTool(zain, "pickaxe", lowDur)
+            && (diamond >= 3 && (sticks >= 2 || woodVal >= 2)
+                || iron >= 3 && (sticks >= 2 || woodVal >= 2)
+                || cobble >= 3 && (sticks >= 2 || woodVal >= 2)
+                || woodVal >= (sticks >= 2 ? 3 : 5))) {
             return "pickaxe";
         }
-        if (isMissingOrDamagedTool(zain, "sword", lowDur) && sticks >= 1 && (diamond >= 2 || iron >= 2 || cobble >= 2 || woodVal >= 2)) {
+        if (isMissingOrDamagedTool(zain, "sword", lowDur)
+            && (diamond >= 2 && (sticks >= 1 || woodVal >= 2)
+                || iron >= 2 && (sticks >= 1 || woodVal >= 2)
+                || cobble >= 2 && (sticks >= 1 || woodVal >= 2)
+                || woodVal >= (sticks >= 1 ? 2 : 4))) {
             return "sword";
         }
-        if (isMissingOrDamagedTool(zain, "axe", lowDur) && sticks >= 2 && (diamond >= 3 || iron >= 3 || cobble >= 3 || woodVal >= 3)) {
+        if (isMissingOrDamagedTool(zain, "axe", lowDur)
+            && (diamond >= 3 && (sticks >= 2 || woodVal >= 2)
+                || iron >= 3 && (sticks >= 2 || woodVal >= 2)
+                || cobble >= 3 && (sticks >= 2 || woodVal >= 2)
+                || woodVal >= (sticks >= 2 ? 3 : 5))) {
             return "axe";
         }
-        if (isMissingOrDamagedTool(zain, "shovel", lowDur) && sticks >= 2 && (iron >= 1 || cobble >= 1)) {
+        if (isMissingOrDamagedTool(zain, "shovel", lowDur)
+            && (iron >= 1 || cobble >= 1) && (sticks >= 2 || woodVal >= 2)) {
             return "shovel";
         }
 
@@ -400,46 +414,106 @@ public final class ZainResourcePlanner {
             return "shield";
         }
 
-        // 4. Legitimate Netherite upgrades if template + ingot + diamond piece exist
-        if (ZainInventoryManager.countItem(inv, Items.NETHERITE_INGOT) >= 1
+        // 4. Legitimate Netherite upgrades if template + ingot + diamond piece exist (respect gearShareMode)
+        if (allowRareSelfUpgrade
+            && ZainInventoryManager.countItem(inv, Items.NETHERITE_INGOT) >= 1
             && ZainInventoryManager.countItem(inv, Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE) >= 1) {
             if (getBestToolTierLevel(zain, "pickaxe") == 4) return "netherite_pickaxe";
             if (getBestToolTierLevel(zain, "sword") == 4) return "netherite_sword";
+            if (getBestToolTierLevel(zain, "axe") == 4) return "netherite_axe";
+            if (getBestToolTierLevel(zain, "shovel") == 4) return "netherite_shovel";
+            if (getTierLevel(zain.getItemBySlot(EquipmentSlot.CHEST)) == 4) return "netherite_chestplate";
+            if (getTierLevel(zain.getItemBySlot(EquipmentSlot.LEGS)) == 4) return "netherite_leggings";
+            if (getTierLevel(zain.getItemBySlot(EquipmentSlot.HEAD)) == 4) return "netherite_helmet";
+            if (getTierLevel(zain.getItemBySlot(EquipmentSlot.FEET)) == 4) return "netherite_boots";
         }
 
-        // 5. Diamond tier upgrades
-        if (diamond >= 3 && sticks >= 2 && getBestToolTierLevel(zain, "pickaxe") < 4) return "diamond_pickaxe";
-        if (diamond >= 2 && sticks >= 1 && getBestToolTierLevel(zain, "sword") < 4) return "diamond_sword";
-        if (diamond >= 8 && getTierLevel(zain.getItemBySlot(EquipmentSlot.CHEST)) < 4) return "diamond_chestplate";
-        if (diamond >= 7 && getTierLevel(zain.getItemBySlot(EquipmentSlot.LEGS)) < 4) return "diamond_leggings";
-        if (diamond >= 5 && getTierLevel(zain.getItemBySlot(EquipmentSlot.HEAD)) < 4) return "diamond_helmet";
-        if (diamond >= 4 && getTierLevel(zain.getItemBySlot(EquipmentSlot.FEET)) < 4) return "diamond_boots";
+        // 5. Diamond tier tool & armor upgrades (respect gearShareMode)
+        boolean canMakeTwoSticks = sticks >= 2 || woodVal >= 2;
+        boolean canMakeOneStick = sticks >= 1 || woodVal >= 2;
+        if (allowRareSelfUpgrade) {
+            if (diamond >= 3 && canMakeTwoSticks && getBestToolTierLevel(zain, "pickaxe") < 4) return "diamond_pickaxe";
+            if (diamond >= 2 && canMakeOneStick && getBestToolTierLevel(zain, "sword") < 4) return "diamond_sword";
+            if (diamond >= 3 && canMakeTwoSticks && getBestToolTierLevel(zain, "axe") < 4) return "diamond_axe";
+            if (diamond >= 1 && canMakeTwoSticks && getBestToolTierLevel(zain, "shovel") < 4) return "diamond_shovel";
+            if (diamond >= 8 && getTierLevel(zain.getItemBySlot(EquipmentSlot.CHEST)) < 4) return "diamond_chestplate";
+            if (diamond >= 7 && getTierLevel(zain.getItemBySlot(EquipmentSlot.LEGS)) < 4) return "diamond_leggings";
+            if (diamond >= 5 && getTierLevel(zain.getItemBySlot(EquipmentSlot.HEAD)) < 4) return "diamond_helmet";
+            if (diamond >= 4 && getTierLevel(zain.getItemBySlot(EquipmentSlot.FEET)) < 4) return "diamond_boots";
+        }
 
-        // 6. Iron tier upgrades
-        if (iron >= 3 && sticks >= 2 && getBestToolTierLevel(zain, "pickaxe") < 3) return "pickaxe";
-        if (iron >= 2 && sticks >= 1 && getBestToolTierLevel(zain, "sword") < 3) return "sword";
-        if (iron >= 3 && sticks >= 2 && getBestToolTierLevel(zain, "axe") < 3) return "axe";
-        if (iron >= 8 && getTierLevel(zain.getItemBySlot(EquipmentSlot.CHEST)) < 3) return "chestplate";
-        if (iron >= 7 && getTierLevel(zain.getItemBySlot(EquipmentSlot.LEGS)) < 3) return "leggings";
-        if (iron >= 5 && getTierLevel(zain.getItemBySlot(EquipmentSlot.HEAD)) < 3) return "helmet";
-        if (iron >= 4 && getTierLevel(zain.getItemBySlot(EquipmentSlot.FEET)) < 3) return "boots";
+        // 6. Iron tier tool & armor upgrades (explicitly request iron so diamonds are never accidentally spent)
+        if (iron >= 3 && canMakeTwoSticks && getBestToolTierLevel(zain, "pickaxe") < 3) return "iron_pickaxe";
+        if (iron >= 2 && canMakeOneStick && getBestToolTierLevel(zain, "sword") < 3) return "iron_sword";
+        if (iron >= 3 && canMakeTwoSticks && getBestToolTierLevel(zain, "axe") < 3) return "iron_axe";
+        if (iron >= 1 && canMakeTwoSticks && getBestToolTierLevel(zain, "shovel") < 3) return "iron_shovel";
+        if (iron >= 8 && getTierLevel(zain.getItemBySlot(EquipmentSlot.CHEST)) < 3) return "iron_chestplate";
+        if (iron >= 7 && getTierLevel(zain.getItemBySlot(EquipmentSlot.LEGS)) < 3) return "iron_leggings";
+        if (iron >= 5 && getTierLevel(zain.getItemBySlot(EquipmentSlot.HEAD)) < 3) return "iron_helmet";
+        if (iron >= 4 && getTierLevel(zain.getItemBySlot(EquipmentSlot.FEET)) < 3) return "iron_boots";
 
         // 7. Stone tier upgrades over wood
-        if (cobble >= 3 && sticks >= 2 && getBestToolTierLevel(zain, "pickaxe") < 2) return "pickaxe";
-        if (cobble >= 2 && sticks >= 1 && getBestToolTierLevel(zain, "sword") < 2) return "sword";
-        if (cobble >= 3 && sticks >= 2 && getBestToolTierLevel(zain, "axe") < 2) return "axe";
+        if (cobble >= 3 && canMakeTwoSticks && getBestToolTierLevel(zain, "pickaxe") < 2) return "stone_pickaxe";
+        if (cobble >= 2 && canMakeOneStick && getBestToolTierLevel(zain, "sword") < 2) return "stone_sword";
+        if (cobble >= 3 && canMakeTwoSticks && getBestToolTierLevel(zain, "axe") < 2) return "stone_axe";
+        if (cobble >= 1 && canMakeTwoSticks && getBestToolTierLevel(zain, "shovel") < 2) return "stone_shovel";
 
         // 8. Bread if wheat ready
         if (ZainInventoryManager.countItem(inv, Items.WHEAT) >= 3 && countAllFood(inv) < ZainConfig.COMMON.minFoodTarget.get()) {
             return "bread";
         }
 
-        // 9. Bed if wool + planks ready
-        if (countWool(inv) >= 3 && woodVal >= 3 && !hasBedItem(inv)) {
+        // 9. Bed only if at least 3 wool of the SAME color exist
+        if (hasMatchingWoolSet(inv, 3) && woodVal >= 3 && !hasBedItem(inv)) {
             return "bed";
         }
 
         return null;
+    }
+
+    /**
+     * Suggests crafting spare matching iron/diamond gear to store in base chests for the player
+     * once Zain already has solid gear and genuine surplus materials exist.
+     */
+    public static String pickSparePlayerGearCraft(ZainEntity zain, String gearShareMode) {
+        String mode = gearShareMode == null ? "upgrade_and_share" : gearShareMode.trim().toLowerCase(Locale.ROOT);
+        if (!"upgrade_and_share".equals(mode) && !"spare_player".equals(mode)) return null;
+        SimpleContainer inv = zain.getBackpack();
+        int sticks = countSticks(inv);
+        int woodVal = countAllWoodValue(inv);
+        boolean canMakeSticks = sticks >= 2 || woodVal >= 2;
+        int iron = countIron(inv);
+        int diamond = countDiamond(inv);
+        int armorDef = getArmorDefenseTotal(zain);
+        int pickTier = getBestToolTierLevel(zain, "pickaxe");
+
+        // Spare diamond pickaxe/sword only when Zain is already full diamond & has extra diamonds
+        if (pickTier >= 4 && armorDef >= 20 && diamond >= 14 && canMakeSticks) {
+            if (ZainInventoryManager.countItem(inv, Items.DIAMOND_PICKAXE) < 2) return "diamond_pickaxe";
+            if (ZainInventoryManager.countItem(inv, Items.DIAMOND_SWORD) < 2) return "diamond_sword";
+        }
+        // Spare iron gear once Zain has iron+ tools/armor & plenty of surplus ingots
+        if (pickTier >= 3 && armorDef >= 15 && iron >= 18 && canMakeSticks) {
+            if (ZainInventoryManager.countItem(inv, Items.IRON_PICKAXE) < 2) return "iron_pickaxe";
+            if (ZainInventoryManager.countItem(inv, Items.IRON_CHESTPLATE) < 1 && getTierLevel(zain.getItemBySlot(EquipmentSlot.CHEST)) >= 3) {
+                return "iron_chestplate";
+            }
+        }
+        return null;
+    }
+
+    public static boolean canCraftEnchantingTable(SimpleContainer inv) {
+        return ZainInventoryManager.countItem(inv, Items.OBSIDIAN) >= 4
+            && countDiamond(inv) >= 2
+            && ZainInventoryManager.countItem(inv, Items.BOOK) >= 1
+            && ZainInventoryManager.countItem(inv, Items.ENCHANTING_TABLE) == 0;
+    }
+
+    private static boolean hasMatchingWoolSet(SimpleContainer inv, int amount) {
+        for (Item w : ALL_WOOL) {
+            if (ZainInventoryManager.countItem(inv, w) >= amount) return true;
+        }
+        return false;
     }
 
     public static boolean isSurplusForStorage(ItemStack stack) {

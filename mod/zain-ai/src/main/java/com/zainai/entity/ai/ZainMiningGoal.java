@@ -19,7 +19,9 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 
@@ -38,9 +40,9 @@ import java.util.List;
  */
 public class ZainMiningGoal extends Goal {
     private static final int BRANCH_SPACING = 3;
-    private static final int BRANCH_MAX_DEPTH = 24;
-    private static final int MAX_STAIR_STEPS_PER_TRIP = 120;
-    private static final int MAX_CAVE_ROAM_ATTEMPTS = 4;
+    private static final int BRANCH_MAX_DEPTH = 28;
+    private static final int MAX_STAIR_STEPS_PER_TRIP = 220;
+    private static final int MAX_CAVE_ROAM_ATTEMPTS = 2;
 
     private final ZainEntity zain;
     private ZainMiningPlanner.Strategy strategy = ZainMiningPlanner.Strategy.SURFACE_GATHER;
@@ -59,7 +61,13 @@ public class ZainMiningGoal extends Goal {
     private Direction tunnelDirection;
     private int tunnelSteps = 0;
     private int stairSteps = 0;
+    private int stairWaitTicks = 0;
+    private int stairTurnAttempts = 0;
     private int lastTorchStep = -99;
+    private BlockPos lastTorchPos = null;
+    private BlockPos lastRareDiscoveryPos = null;
+    private BlockPos pendingStairStepPos = null;
+    private BlockPos pendingBranchFeetPos = null;
 
     private int scanCooldown = 0;
     private int breakTicks = 0;
@@ -85,7 +93,12 @@ public class ZainMiningGoal extends Goal {
         this.tunnelDirection = horizontalDirectionOf(zain.getDirection());
         this.tunnelSteps = 0;
         this.stairSteps = 0;
+        this.stairWaitTicks = 0;
+        this.stairTurnAttempts = 0;
         this.lastTorchStep = -99;
+        this.lastTorchPos = null;
+        this.pendingStairStepPos = null;
+        this.pendingBranchFeetPos = null;
         this.caveWaypoint = null;
         this.caveRoamTicks = 0;
         this.caveEmptyChecks = 0;
@@ -167,7 +180,7 @@ public class ZainMiningGoal extends Goal {
                     it -> it.isAlive() && it.getPersistentData().getLong("ZainDroppedUntilTick") <= gameTime
                 );
                 if (!drops.isEmpty()) {
-                    zain.getNavigation().moveTo(drops.get(0), 1.24D);
+                    zain.getNavigation().moveTo(drops.get(0), 1.30D);
                     zain.setCurrentTask("Collecting dropped loot");
                     return;
                 }
@@ -182,7 +195,7 @@ public class ZainMiningGoal extends Goal {
         }
 
         // Inventory-full safety: keep expedition state saved and return to store real items
-        if (!isLegacyTunnelMode() && ZainInventoryManager.countFilledSlots(zain.getBackpack()) >= 23) {
+        if (!isLegacyTunnelMode() && ZainInventoryManager.countFilledSlots(zain.getBackpack()) >= 24) {
             pauseAndReport(sl, data,
                 "Backpack full ho gaya — ab tak " + data.getMiningExpeditionCollected() + " real items collect kiye hain! Base par store karne chal raha hoon.",
                 "Backpack is full — collected " + data.getMiningExpeditionCollected() + " items! Returning to store safely.",
@@ -212,12 +225,17 @@ public class ZainMiningGoal extends Goal {
             }
         }
 
-        // Proactively light dark areas when exploring caves or digging tunnels
+        // Proactively light dark areas with proper spacing in BOTH caves and tunnels
         if (strategy != ZainMiningPlanner.Strategy.SURFACE_GATHER
-            && ZainMiningPlanner.needsTorch(sl, zain.blockPosition(), zain.getBackpack())
-            && (tunnelSteps - lastTorchStep >= 5 || strategy == ZainMiningPlanner.Strategy.CAVE_EXPLORE)) {
-            placeRealTorch(sl, zain.blockPosition());
-            lastTorchStep = tunnelSteps;
+            && ZainMiningPlanner.needsTorch(sl, zain.blockPosition(), zain.getBackpack())) {
+            BlockPos hereTorch = zain.blockPosition();
+            boolean farFromLastTorch = lastTorchPos == null || lastTorchPos.distSqr(hereTorch) >= 36.0;
+            if ((strategy == ZainMiningPlanner.Strategy.CAVE_EXPLORE && farFromLastTorch)
+                || (strategy != ZainMiningPlanner.Strategy.CAVE_EXPLORE && (tunnelSteps - lastTorchStep >= 5 || farFromLastTorch))) {
+                placeRealTorch(sl, hereTorch);
+                lastTorchStep = tunnelSteps;
+                lastTorchPos = hereTorch.immutable();
+            }
         }
 
         // Validate current target block still exists (never swing at empty air!)
@@ -245,16 +263,22 @@ public class ZainMiningGoal extends Goal {
         if (targetPos == null) {
             if (--scanCooldown > 0) return;
             scanCooldown = (strategy == ZainMiningPlanner.Strategy.SURFACE_GATHER || strategy == ZainMiningPlanner.Strategy.CAVE_EXPLORE)
-                ? Math.max(10, ZainConfig.COMMON.aiScanCooldownTicks.get())
-                : 6;
+                ? Math.max(5, ZainConfig.COMMON.aiScanCooldownTicks.get() / 2)
+                : 3;
 
-            // Step 1: Always look for LEGITIMATELY VISIBLE (exposed + LOS) target/bonus ores first!
+            // Step 1: Look for LEGITIMATELY VISIBLE (exposed + LOS) target/bonus ores first!
+            // While digging STAIRCASE_DOWN, stay focused on descending — only grab directly adjacent ores so Zain reaches deep Y!
             if (!isLegacyTunnelMode()) {
-                boolean allowBonus = strategy != ZainMiningPlanner.Strategy.SURFACE_GATHER;
-                int sightRadius = Math.min(14, ZainConfig.COMMON.scanRadiusBlocks.get());
+                boolean descending = strategy == ZainMiningPlanner.Strategy.STAIRCASE_DOWN;
+                boolean allowBonus = strategy != ZainMiningPlanner.Strategy.SURFACE_GATHER && !descending;
+                int sightRadius = descending ? 4 : Math.min(14, ZainConfig.COMMON.scanRadiusBlocks.get());
                 BlockPos visibleOre = ZainOreVisibility.findBestVisibleTarget(
                     sl, zain, zain.getRequestedMineTarget(), sightRadius, gameTime, allowBonus
                 );
+                if (visibleOre != null && descending
+                    && zain.distanceToSqr(visibleOre.getX() + 0.5, visibleOre.getY() + 0.5, visibleOre.getZ() + 0.5) > 12.25) {
+                    visibleOre = null;
+                }
                 if (visibleOre != null) {
                     targetPos = visibleOre;
                     targetIsOreOrResource = true;
@@ -284,8 +308,8 @@ public class ZainMiningGoal extends Goal {
         zain.getLookControl().setLookAt(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5);
 
         if (distSq > 9.5) {
-            zain.getNavigation().moveTo(targetPos.getX() + 0.5, targetPos.getY(), targetPos.getZ() + 0.5, 1.12D);
-            if (++travelTicks > 180) {
+            zain.getNavigation().moveTo(targetPos.getX() + 0.5, targetPos.getY(), targetPos.getZ() + 0.5, 1.24D);
+            if (++travelTicks > 140) {
                 zain.getCooldowns().recordPositionFailure(targetPos, gameTime);
                 targetPos = null;
                 travelTicks = 0;
@@ -310,7 +334,8 @@ public class ZainMiningGoal extends Goal {
             handleLavaHazard(sl, data, targetPos, gameTime);
             return;
         }
-        if (ZainProgressionHelper.isProtectedPlayerBlock(state)) {
+        if (ZainProgressionHelper.isProtectedPlayerBlock(state)
+            || data.isProtectedBlock(sl.dimension().location().toString(), targetPos)) {
             zain.getCooldowns().recordPositionFailure(targetPos, gameTime);
             targetPos = null;
             breakTicks = 0;
@@ -326,7 +351,7 @@ public class ZainMiningGoal extends Goal {
         }
 
         breakTicks++;
-        if (breakTicks % 6 == 0) {
+        if (breakTicks % 5 == 0) {
             zain.swing(InteractionHand.MAIN_HAND);
         }
         int stage = Math.min(9, (breakTicks * 10) / Math.max(1, totalBreakTicks));
@@ -422,16 +447,20 @@ public class ZainMiningGoal extends Goal {
             return false;
         }
 
-        // Adaptive AI: cave lacked enough target ores -> switch to organized staircase + branch mining!
+        // Adaptive AI: cave lacked enough target ores -> switch straight to staircase down to optimal ore Y!
         data.incrementMiningCaveFailCount();
         data.recordExploredCave(zain.blockPosition());
-        if (zain.blockPosition().getY() > spec.maxY()) {
+        if (zain.blockPosition().getY() > spec.targetY() + 4) {
             strategy = ZainMiningPlanner.Strategy.STAIRCASE_DOWN;
+            stairSteps = 0;
+            stairWaitTicks = 0;
+            stairTurnAttempts = 0;
+            pendingStairStepPos = null;
             data.setMiningStrategy(strategy.name());
             sayThrottled(
-                "Is cave mein kaafi " + spec.resourceKey() + " nahi mila — ab safe staircase bana kar Y=" + spec.targetY() + " par branch mining karunga!",
-                "Not enough " + spec.resourceKey() + " in this cave — digging a safe staircase down to Y=" + spec.targetY() + " to branch mine!",
-                "اس غار میں کافی نہیں ملا — اب Y=" + spec.targetY() + " پر برانچ مائننگ کروں گا!",
+                "Is cave mein kaafi " + spec.resourceKey() + " nahi mila — ab safe staircase bana kar Y=" + spec.targetY() + " (" + ZainMiningPlanner.getOreDepthSummary(spec) + ") tak jaunga!",
+                "Not enough " + spec.resourceKey() + " in this cave — carving a safe staircase down to Y=" + spec.targetY() + "!",
+                "اس غار میں کافی نہیں ملا — اب Y=" + spec.targetY() + " تک سیڑھیاں بنا کر برانچ مائننگ کروں گا!",
                 ZainMood.FOCUSED, 8000L
             );
         } else {
@@ -449,14 +478,19 @@ public class ZainMiningGoal extends Goal {
     }
 
     private boolean stepStaircaseDown(ServerLevel sl, ZainSavedData data) {
-        if (zain.blockPosition().getY() <= spec.targetY() + 1 || stairSteps >= MAX_STAIR_STEPS_PER_TRIP) {
+        if (zain.blockPosition().getY() <= spec.targetY() + 1
+            || zain.blockPosition().getY() <= sl.getMinBuildHeight() + 5
+            || stairSteps >= MAX_STAIR_STEPS_PER_TRIP) {
+            pendingStairStepPos = null;
+            stairWaitTicks = 0;
+            stairTurnAttempts = 0;
             ensureBranchHubInitialized(sl, data);
             strategy = ZainMiningPlanner.Strategy.BRANCH_MINE;
             data.setMiningStrategy(strategy.name());
             sayThrottled(
-                "Y=" + zain.blockPosition().getY() + " par pahunch gaya! Ab parallel branch tunnels shuru kar raha hoon.",
-                "Reached Y=" + zain.blockPosition().getY() + "! Starting organized parallel branch tunnels.",
-                "Y=" + zain.blockPosition().getY() + " پر پہنچ گیا! برانچ ٹنل شروع کر رہا ہوں۔",
+                "Y=" + zain.blockPosition().getY() + " (" + spec.resourceKey() + " zone) par pahunch gaya! Ab parallel branch tunnels shuru kar raha hoon.",
+                "Reached Y=" + zain.blockPosition().getY() + " (" + spec.resourceKey() + " depth)! Starting organized parallel branch tunnels.",
+                "Y=" + zain.blockPosition().getY() + " پر پہنچ گیا! اب برانچ ٹنل شروع کر رہا ہوں۔",
                 ZainMood.PROUD, 6000L
             );
             return false;
@@ -467,22 +501,50 @@ public class ZainMiningGoal extends Goal {
         BlockPos aheadFeet = here.relative(dir);
         BlockPos stepDownFeet = aheadFeet.below();
 
-        // NEVER dig straight down into lava, drops, or void!
-        if (ZainOreVisibility.isStepDownUnsafe(sl, stepDownFeet)
-            || ZainOreVisibility.isHazardOverhead(sl, aheadFeet.above())) {
-            data.recordLavaHazard(stepDownFeet);
+        // Check real hazard BEFORE digging — only record lava hazard when LAVA is actually present!
+        boolean lavaAhead = ZainOreVisibility.isAdjacentToLava(sl, stepDownFeet)
+            || ZainOreVisibility.isAdjacentToLava(sl, aheadFeet);
+        boolean unsafeDrop = ZainOreVisibility.isStepDownUnsafe(sl, stepDownFeet);
+        boolean hazardOverhead = ZainOreVisibility.isHazardOverhead(sl, aheadFeet.above());
+        if (lavaAhead || unsafeDrop || hazardOverhead) {
+            if (lavaAhead) {
+                data.recordLavaHazard(stepDownFeet);
+            }
+            pendingStairStepPos = null;
+            stairWaitTicks = 0;
+            stairTurnAttempts++;
+            if (stairTurnAttempts >= 4) {
+                // Boxed in on all 4 sides by drops/hazards — safely branch mine from current level instead of spinning forever
+                stairTurnAttempts = 0;
+                ensureBranchHubInitialized(sl, data);
+                strategy = ZainMiningPlanner.Strategy.BRANCH_MINE;
+                data.setMiningStrategy(strategy.name());
+                sayThrottled(
+                    "Charon taraf drop/lava hai — safety ke liye Y=" + here.getY() + " par horizontal branch mining kar raha hoon!",
+                    "Hazards on all sides — switching safely to horizontal branch mining at Y=" + here.getY() + "!",
+                    "چاروں طرف خطرہ ہے — Y=" + here.getY() + " پر محفوظ برانچ مائننگ کر رہا ہوں!",
+                    ZainMood.CAUTIOUS, 6000L
+                );
+                return false;
+            }
             rotateTunnelDirection();
             sayThrottled(
-                "Aage unsafe drop ya lava/gravel hai — safe direction mein mod raha hoon!",
-                "Unsafe drop, lava, or gravel ahead — turning the staircase to a safe direction!",
+                lavaAhead
+                    ? "Aage lava hai — safe direction mein staircase mod raha hoon!"
+                    : "Aage unsafe drop/gravel hai — safe direction mein staircase mod raha hoon!",
+                lavaAhead
+                    ? "Lava ahead — turning the staircase to a safe direction!"
+                    : "Unsafe drop or gravel ahead — turning the staircase safely!",
                 "آگے خطرہ ہے — محفوظ سمت میں مڑ رہا ہوں!",
                 ZainMood.CAUTIOUS, 6000L
             );
             return false;
         }
 
-        // Carve safe 1x3 stepped headroom before walking down
-        BlockPos[] stairOrder = new BlockPos[] { aheadFeet.above(2), aheadFeet.above(), aheadFeet, stepDownFeet };
+        // Carve generous headroom (here+2, ahead+2, ahead+1, ahead, stepDownFeet) so MC pathfinding descends smoothly!
+        BlockPos[] stairOrder = new BlockPos[] {
+            here.above(2), aheadFeet.above(2), aheadFeet.above(), aheadFeet, stepDownFeet
+        };
         for (BlockPos p : stairOrder) {
             if (!sl.hasChunkAt(p)) continue;
             BlockState st = sl.getBlockState(p);
@@ -490,6 +552,7 @@ public class ZainMiningGoal extends Goal {
                 if (ZainOreVisibility.isAdjacentToLava(sl, p)) {
                     handleLavaHazard(sl, data, p, sl.getGameTime());
                     rotateTunnelDirection();
+                    stairTurnAttempts++;
                     return false;
                 }
                 if (ZainOreVisibility.isSafeBlockToDig(sl, p)) {
@@ -501,13 +564,43 @@ public class ZainMiningGoal extends Goal {
             }
         }
 
-        // Stair step is clear — walk down safely & place torch every 6 steps
-        zain.getNavigation().moveTo(stepDownFeet.getX() + 0.5, stepDownFeet.getY(), stepDownFeet.getZ() + 0.5, 1.05D);
-        stairSteps++;
-        tunnelSteps++;
-        if (stairSteps % 6 == 0) {
-            placeRealTorch(sl, here);
+        // All 5 blocks of the step are clear — physically descend to stepDownFeet!
+        stairTurnAttempts = 0;
+        if (pendingStairStepPos != null && pendingStairStepPos.equals(stepDownFeet)) {
+            if (here.getY() <= stepDownFeet.getY() || here.distSqr(stepDownFeet) <= 1.9) {
+                pendingStairStepPos = null;
+                stairWaitTicks = 0;
+                stairSteps++;
+                tunnelSteps++;
+                if (stairSteps % 6 == 0) {
+                    placeRealTorch(sl, here);
+                    lastTorchPos = here.immutable();
+                }
+                return false;
+            }
+            stairWaitTicks++;
+            zain.getNavigation().moveTo(stepDownFeet.getX() + 0.5, stepDownFeet.getY(), stepDownFeet.getZ() + 0.5, 1.25D);
+            zain.setCurrentTask("Descending staircase (Y=" + here.getY() + " -> " + spec.targetY() + ")");
+            // Gentle physical nudge if MC pathfinder hesitates at the newly carved edge
+            if (stairWaitTicks >= 16 && stairWaitTicks <= 40) {
+                double dx = (stepDownFeet.getX() + 0.5) - zain.getX();
+                double dz = (stepDownFeet.getZ() + 0.5) - zain.getZ();
+                double len = Math.max(0.01, Math.hypot(dx, dz));
+                zain.setDeltaMovement(dx / len * 0.22, Math.max(-0.25, zain.getDeltaMovement().y), dz / len * 0.22);
+            } else if (stairWaitTicks > 60) {
+                // Truly stuck on this face — try next direction cleanly instead of freezing
+                pendingStairStepPos = null;
+                stairWaitTicks = 0;
+                rotateTunnelDirection();
+                stairTurnAttempts++;
+            }
+            return false;
         }
+
+        pendingStairStepPos = stepDownFeet.immutable();
+        stairWaitTicks = 0;
+        zain.getNavigation().moveTo(stepDownFeet.getX() + 0.5, stepDownFeet.getY(), stepDownFeet.getZ() + 0.5, 1.25D);
+        zain.setCurrentTask("Descending staircase (Y=" + here.getY() + " -> " + spec.targetY() + ")");
         return false;
     }
 
@@ -546,18 +639,38 @@ public class ZainMiningGoal extends Goal {
         BlockPos branchOrigin = hub.relative(mainAxis, branchIdx * BRANCH_SPACING);
         BlockPos targetFeet = branchOrigin.relative(branchDir, depth + 1);
 
-        // If far from the current dig face, walk along the corridor/branch to get there
-        if (zain.blockPosition().distSqr(targetFeet) > 16.0) {
-            BlockPos walkTarget = depth == 0 ? branchOrigin : branchOrigin.relative(branchDir, Math.max(0, depth - 1));
-            if (sl.hasChunkAt(walkTarget)) {
-                BlockState wb = sl.getBlockState(walkTarget);
-                if (!wb.isAir() && !wb.is(Blocks.CAVE_AIR) && ZainOreVisibility.isSafeBlockToDig(sl, walkTarget)) {
-                    targetPos = walkTarget.immutable();
-                    targetIsOreOrResource = false;
-                    return true;
+        // Ensure main 1x2 connecting corridor is carved from hub -> branchOrigin for every branchIdx > 0
+        int corridorLen = branchIdx * BRANCH_SPACING;
+        for (int c = 1; c <= corridorLen; c++) {
+            BlockPos cFeet = hub.relative(mainAxis, c);
+            BlockPos cHead = cFeet.above();
+            for (BlockPos p : new BlockPos[] { cHead, cFeet }) {
+                if (!sl.hasChunkAt(p)) continue;
+                BlockState cs = sl.getBlockState(p);
+                if (!cs.isAir() && !cs.is(Blocks.CAVE_AIR) && !cs.is(Blocks.TORCH) && !cs.is(Blocks.WALL_TORCH)) {
+                    if (ZainOreVisibility.isAdjacentToLava(sl, p)) {
+                        handleLavaHazard(sl, data, p, sl.getGameTime());
+                        return false;
+                    }
+                    if (ZainOreVisibility.isSafeBlockToDig(sl, p)) {
+                        if (zain.distanceToSqr(p.getX() + 0.5, p.getY() + 0.5, p.getZ() + 0.5) > 9.5) {
+                            zain.getNavigation().moveTo(p.getX() + 0.5, cFeet.getY(), p.getZ() + 0.5, 1.18D);
+                            zain.setCurrentTask("Walking to main corridor");
+                            return false;
+                        }
+                        targetPos = p.immutable();
+                        targetIsOreOrResource = false;
+                        zain.setCurrentTask("Carving main corridor to branch #" + (branchIdx + 1));
+                        return true;
+                    }
                 }
             }
-            zain.getNavigation().moveTo(walkTarget.getX() + 0.5, walkTarget.getY(), walkTarget.getZ() + 0.5, 1.12D);
+        }
+
+        // If far from the current dig face, walk along the cleared corridor/branch to reach it
+        if (zain.blockPosition().distSqr(targetFeet) > 16.0) {
+            BlockPos walkTarget = depth == 0 ? branchOrigin : branchOrigin.relative(branchDir, Math.max(0, depth - 1));
+            zain.getNavigation().moveTo(walkTarget.getX() + 0.5, walkTarget.getY(), walkTarget.getZ() + 0.5, 1.22D);
             zain.setCurrentTask("Walking to branch #" + (branchIdx + 1));
             return false;
         }
@@ -567,6 +680,7 @@ public class ZainMiningGoal extends Goal {
             data.markBranchCompleted(branchKey);
             data.setMiningBranchIndex(branchIdx + 1);
             data.setMiningBranchDepth(0);
+            pendingBranchFeetPos = null;
             sayThrottled(
                 "Branch #" + (branchIdx + 1) + " mein oopar lava/water/gravel hai — close kar ke agla branch start kar raha hoon!",
                 "Overhead hazard in branch #" + (branchIdx + 1) + " — capping it safely and moving to the next branch!",
@@ -587,6 +701,7 @@ public class ZainMiningGoal extends Goal {
                     data.markBranchCompleted(branchKey);
                     data.setMiningBranchIndex(branchIdx + 1);
                     data.setMiningBranchDepth(0);
+                    pendingBranchFeetPos = null;
                     return false;
                 }
                 if (ZainOreVisibility.isSafeBlockToDig(sl, p)) {
@@ -598,13 +713,24 @@ public class ZainMiningGoal extends Goal {
             }
         }
 
-        // Step forward inside the branch & place torch every 7 blocks
-        zain.getNavigation().moveTo(targetFeet.getX() + 0.5, targetFeet.getY(), targetFeet.getZ() + 0.5, 1.05D);
-        data.setMiningBranchDepth(depth + 1);
-        tunnelSteps++;
-        if ((depth + 1) % 7 == 0) {
-            placeRealTorch(sl, targetFeet);
+        // Only advance branch depth once Zain physically steps into targetFeet
+        if (pendingBranchFeetPos != null && pendingBranchFeetPos.equals(targetFeet)) {
+            if (zain.blockPosition().distSqr(targetFeet) <= 2.25) {
+                pendingBranchFeetPos = null;
+                data.setMiningBranchDepth(depth + 1);
+                tunnelSteps++;
+                if ((depth + 1) % 7 == 0) {
+                    placeRealTorch(sl, targetFeet);
+                    lastTorchPos = targetFeet.immutable();
+                }
+            } else {
+                zain.getNavigation().moveTo(targetFeet.getX() + 0.5, targetFeet.getY(), targetFeet.getZ() + 0.5, 1.18D);
+            }
+            return false;
         }
+
+        zain.getNavigation().moveTo(targetFeet.getX() + 0.5, targetFeet.getY(), targetFeet.getZ() + 0.5, 1.18D);
+        pendingBranchFeetPos = targetFeet.immutable();
         return false;
     }
 
@@ -618,7 +744,7 @@ public class ZainMiningGoal extends Goal {
             return false;
         }
         // Safe Nether Y=15 peek tunnel with strict lava sealing
-        if (zain.blockPosition().getY() > 22) {
+        if (zain.blockPosition().getY() > 18) {
             return stepStaircaseDown(sl, data);
         }
         return stepBranchMine(sl, data);
@@ -626,19 +752,30 @@ public class ZainMiningGoal extends Goal {
 
     private void completeBlockBreak(ServerLevel sl, ZainSavedData data, BlockState state) {
         sl.destroyBlockProgress(zain.getId(), targetPos, -1);
-        // Authentic Minecraft block break: drops REAL ItemEntities into the world with sound & particles!
-        sl.destroyBlock(targetPos, true, zain);
+        if (data.isProtectedBlock(sl.dimension().location().toString(), targetPos)) {
+            targetPos = null;
+            targetIsOreOrResource = false;
+            breakTicks = 0;
+            return;
+        }
         ItemStack held = zain.getMainHandItem();
+        // CRITICAL MC 1.20.1 FIX: pass Zain's actual held tool so stone/iron/diamond/ancient debris
+        // properly drop real ItemEntities and respect Silk Touch / Fortune!
+        BlockEntity be = sl.getBlockEntity(targetPos);
+        Block.dropResources(state, sl, targetPos, be, zain, held.copy());
+        sl.destroyBlock(targetPos, false, zain);
         if (!held.isEmpty() && held.isDamageableItem()) {
             held.hurtAndBreak(1, zain, e -> e.broadcastBreakEvent(InteractionHand.MAIN_HAND));
         }
         dropPickupPos = targetPos.immutable();
-        pickupWaitTicks = 40;
+        pickupWaitTicks = 24;
 
         boolean isRareDiscovery = state.is(Blocks.DIAMOND_ORE)
             || state.is(Blocks.DEEPSLATE_DIAMOND_ORE)
             || state.is(Blocks.ANCIENT_DEBRIS);
-        if (isRareDiscovery) {
+        boolean newVein = lastRareDiscoveryPos == null || lastRareDiscoveryPos.distSqr(targetPos) > 16.0;
+        if (isRareDiscovery && newVein) {
+            lastRareDiscoveryPos = targetPos.immutable();
             String label = state.is(Blocks.ANCIENT_DEBRIS) ? "Ancient Debris" : "diamond ore";
             data.addMemory(MemoryEntry.Category.ADVENTURE,
                 "Discovered " + label + " legitimately at " + targetPos.toShortString() + "!");
@@ -802,14 +939,18 @@ public class ZainMiningGoal extends Goal {
 
     private BlockPos ensureBranchHubInitialized(ServerLevel sl, ZainSavedData data) {
         BlockPos hub = data.getMiningHubPos();
-        if (hub == null || Math.abs(hub.getY() - zain.blockPosition().getY()) > 16) {
+        if (hub == null
+            || Math.abs(hub.getY() - zain.blockPosition().getY()) > 12
+            || Math.abs(hub.getY() - spec.targetY()) > 10
+            || !spec.resourceKey().equalsIgnoreCase(data.getMiningExpeditionTarget())) {
             hub = zain.blockPosition().immutable();
             data.setMiningHubPos(hub);
+            data.setMiningExpeditionTarget(spec.resourceKey());
             data.setMiningAxis(activeTunnelDir().getName().toUpperCase());
             data.setMiningBranchIndex(0);
             data.setMiningBranchDepth(0);
             data.addMemory(MemoryEntry.Category.ADVENTURE,
-                "Established organized branch mine hub at " + hub.toShortString() + " for " + spec.resourceKey());
+                "Established organized branch mine hub at " + hub.toShortString() + " for " + spec.resourceKey() + " (" + ZainMiningPlanner.getOreDepthSummary(spec) + ")");
         }
         return hub;
     }
@@ -817,22 +958,23 @@ public class ZainMiningGoal extends Goal {
     private void announceStrategyStart(ServerLevel sl, ZainSavedData data) {
         if (zain.isAutonomousTaskActive()) return;
         String res = spec.resourceKey().replace('_', ' ');
+        String depthNote = ZainMiningPlanner.getOreDepthSummary(spec);
         switch (strategy) {
             case CAVE_EXPLORE -> sayThrottled(
-                res + " ke liye natural caves explore kar raha hoon — torch aur pickaxe ready hain!",
-                "Exploring natural caves for " + res + " — torches and pickaxe ready!",
-                res + " کے لیے غار تلاش کر رہا ہوں!",
+                res + " ke liye natural caves explore kar raha hoon (" + depthNote + ") — torch aur pickaxe ready hain!",
+                "Exploring natural caves for " + res + " (" + depthNote + ") — torches and pickaxe ready!",
+                res + " کے لیے غار تلاش کر رہا ہوں (" + depthNote + ")!",
                 ZainMood.FOCUSED, 6000L
             );
             case STAIRCASE_DOWN -> sayThrottled(
-                res + " Y=" + spec.targetY() + " par acha milta hai — safe staircase bana kar neeche ja raha hoon!",
-                res + " spawns best around Y=" + spec.targetY() + " — carving a safe staircase down!",
+                res + " " + depthNote + " par sabse zyada milta hai — safe staircase bana kar Y=" + spec.targetY() + " tak ja raha hoon!",
+                res + " spawns " + depthNote + " — carving a safe staircase down to Y=" + spec.targetY() + "!",
                 res + " کے لیے Y=" + spec.targetY() + " تک سیڑھیاں بنا کر نیچے جا رہا ہوں!",
                 ZainMood.FOCUSED, 6000L
             );
             case BRANCH_MINE -> sayThrottled(
-                "Organized branch mining shuru (Y=" + zain.blockPosition().getY() + ", 3-block spacing) for " + res + "!",
-                "Starting organized branch mining (Y=" + zain.blockPosition().getY() + ", 3-block spacing) for " + res + "!",
+                "Organized branch mining shuru (Y=" + zain.blockPosition().getY() + ", 3-block spacing) for " + res + " (" + depthNote + ")!",
+                "Starting organized branch mining (Y=" + zain.blockPosition().getY() + ", 3-block spacing) for " + res + " (" + depthNote + ")!",
                 res + " کے لیے برانچ مائننگ شروع کر رہا ہوں!",
                 ZainMood.FOCUSED, 6000L
             );
@@ -886,7 +1028,9 @@ public class ZainMiningGoal extends Goal {
         Direction dir = activeTunnelDir();
         BlockPos base = zain.blockPosition().relative(dir);
         BlockPos head = base.above();
+        String dimId = level.dimension().location().toString();
         if (level.hasChunkAt(head) && !level.isEmptyBlock(head) && level.getBlockState(head).getDestroySpeed(level, head) >= 0) {
+            if (data.isProtectedBlock(dimId, head)) return null;
             if (ZainOreVisibility.isAdjacentToLava(level, head)) {
                 handleLavaHazard(level, data, head, level.getGameTime());
                 return null;
@@ -894,6 +1038,7 @@ public class ZainMiningGoal extends Goal {
             return head;
         }
         if (level.hasChunkAt(base) && !level.isEmptyBlock(base) && level.getBlockState(base).getDestroySpeed(level, base) >= 0) {
+            if (data.isProtectedBlock(dimId, base)) return null;
             if (ZainOreVisibility.isAdjacentToLava(level, base)) {
                 handleLavaHazard(level, data, base, level.getGameTime());
                 return null;
@@ -954,6 +1099,6 @@ public class ZainMiningGoal extends Goal {
         long now = System.currentTimeMillis();
         if (now - lastChatMs < cooldownMs) return;
         lastChatMs = now;
-        zain.sendLocalizedToOwner(romanUrdu, en, ur, mood);
+        zain.sendWithVerbosity("normal", romanUrdu, en, ur, mood);
     }
 }

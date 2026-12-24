@@ -28,6 +28,15 @@ public final class ZainChatEvents {
     private ZainChatEvents() {}
 
     @SubscribeEvent
+    public static void onPlayerLoggedOut(net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.getEntity() != null) {
+            UUID id = event.getEntity().getUUID();
+            RECENT.remove(id);
+            C2SZainChatPacket.clearPlayerSession(id);
+        }
+    }
+
+    @SubscribeEvent
     public static void onServerChat(ServerChatEvent event) {
         ServerPlayer player = event.getPlayer();
         if (player == null) return;
@@ -61,6 +70,11 @@ public final class ZainChatEvents {
                     false
                 );
             }
+            return;
+        }
+
+        // Handle Builder Wand area commands & task controls instantly (offline-safe, zero AI delay)
+        if (com.zainai.area.AreaTaskController.handleChatOrCommand(player, trimmed)) {
             return;
         }
 

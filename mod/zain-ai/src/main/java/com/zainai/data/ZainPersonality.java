@@ -11,6 +11,55 @@ import java.util.List;
 public final class ZainPersonality {
     public static final int MAX_FRIENDSHIP = 1000;
 
+    /**
+     * Configurable personality profiles for ZAIN BRAIN 2.0.
+     * Gently weights autonomous priorities without overriding survival rules or direct owner commands.
+     */
+    public enum PersonalityProfile {
+        BALANCED("Balanced", "Balances survival, building, mining, farming, exploration, and teamwork.", 0, 0, 0, 0),
+        ADVENTUROUS("Adventurous", "Prefers scouting new biomes, villages, caves, and overland expeditions.", 0, 4, 8, 2),
+        BUILDER("Builder", "Prioritizes home upgrades, storage rooms, materials, roads, and kingdom projects.", 16, 0, -4, 0),
+        WARRIOR("Warrior", "Prioritizes armor, weapons, shields, combat readiness, and base defense.", 4, 8, 0, 6),
+        EXPLORER("Explorer", "Focuses on mapping locations, GPS waypoints, safe routes, and rare discoveries.", 0, 2, 12, 0);
+
+        private final String label;
+        private final String description;
+        private final int buildingReserveBonus;
+        private final int combatGearBonus;
+        private final int explorationRadiusDelta;
+        private final int foodReserveBonus;
+
+        PersonalityProfile(String label, String description, int buildingReserveBonus, int combatGearBonus,
+                           int explorationRadiusDelta, int foodReserveBonus) {
+            this.label = label;
+            this.description = description;
+            this.buildingReserveBonus = buildingReserveBonus;
+            this.combatGearBonus = combatGearBonus;
+            this.explorationRadiusDelta = explorationRadiusDelta;
+            this.foodReserveBonus = foodReserveBonus;
+        }
+
+        public String getLabel() { return label; }
+        public String getDescription() { return description; }
+        public int getBuildingReserveBonus() { return buildingReserveBonus; }
+        public int getCombatGearBonus() { return combatGearBonus; }
+        public int getExplorationRadiusDelta() { return explorationRadiusDelta; }
+        public int getFoodReserveBonus() { return foodReserveBonus; }
+
+        public static PersonalityProfile fromString(String raw) {
+            if (raw == null || raw.isBlank()) return BALANCED;
+            String norm = raw.trim().toUpperCase(java.util.Locale.ROOT);
+            for (PersonalityProfile p : values()) {
+                if (p.name().equals(norm) || p.label.equalsIgnoreCase(norm)) return p;
+            }
+            if (norm.contains("ADVENT")) return ADVENTUROUS;
+            if (norm.contains("BUILD")) return BUILDER;
+            if (norm.contains("WAR") || norm.contains("FIGHT")) return WARRIOR;
+            if (norm.contains("EXPLOR")) return EXPLORER;
+            return BALANCED;
+        }
+    }
+
     private ZainPersonality() {}
 
     public static String getFriendshipTier(int friendship) {

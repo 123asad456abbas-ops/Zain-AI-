@@ -25,15 +25,22 @@ public final class DimensionFollowEvents {
     public static void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
         ServerLevel dest = player.serverLevel();
+        com.zainai.entity.ai.ZainTabListManager.syncToPlayer(player);
+        com.zainai.entity.ai.ZainTpaManager.onPlayerChangedDimension(dest, player);
+
         ZainEntity zain = ZainEntity.findExisting(dest);
         if (zain == null || !zain.isAlive()) return;
-        if (com.zainai.data.ZainSavedData.get(dest).isPendingRespawn()) return;
+        com.zainai.data.ZainSavedData data = com.zainai.data.ZainSavedData.get(dest);
+        if (data.isPendingRespawn()) return;
         if (zain.getZainState() != ZainState.FOLLOW && zain.getZainState() != ZainState.RETURN_TO_PLAYER) {
             return;
         }
         if (zain.level().dimension().equals(dest.dimension())) return;
 
-        BlockPos target = ZainEntity.findSafeSpawnNear(dest, player.blockPosition());
+        BlockPos target = com.zainai.entity.ai.ZainTpaManager.findSafeTeleportPos(dest, player.blockPosition(), 6, data, player.blockPosition());
+        if (target == null) {
+            target = ZainEntity.findSafeSpawnNear(dest, player.blockPosition());
+        }
         zain.teleportTo(dest, target.getX() + 0.5, target.getY(), target.getZ() + 0.5,
             Set.of(), player.getYRot(), 0.0F);
         zain.setOwner(player);
@@ -46,5 +53,8 @@ public final class DimensionFollowEvents {
             ZainMood.CURIOUS
         );
         zain.syncSnapshotToOwner();
+        if (dest.getServer() != null) {
+            com.zainai.entity.ai.ZainTabListManager.syncAll(dest.getServer(), true);
+        }
     }
 }

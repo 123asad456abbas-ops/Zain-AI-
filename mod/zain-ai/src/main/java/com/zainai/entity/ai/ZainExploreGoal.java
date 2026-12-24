@@ -66,16 +66,24 @@ public class ZainExploreGoal extends Goal {
         if (!sl.isDay() && (zain.getHealth() < 12.0f || zain.getFoodLevel() <= 4) && dimHome != null) {
             BlockPos home = dimHome;
             if (sl.hasChunkAt(home)) {
-                zain.getNavigation().moveTo(home.getX() + 0.5, home.getY(), home.getZ() + 0.5, 1.22D);
+                double distSqHome = zain.blockPosition().distSqr(home);
+                if (distSqHome > 16.0) {
+                    zain.getNavigation().moveTo(home.getX() + 0.5, home.getY(), home.getZ() + 0.5, 1.28D);
+                    zain.setCurrentTask("Retreating home to recover");
+                    if (recordCooldown == 0) {
+                        recordCooldown = 160;
+                        zain.sendLocalizedToOwner(
+                            "Raat hai aur health/food kam hai — ghar ki taraf ja raha hoon!",
+                            "It's night and I'm low on health/food — heading back toward home!",
+                            "رات ہے اور صحت کم ہے، گھر کی طرف جا رہا ہوں!",
+                            ZainMood.CAUTIOUS
+                        );
+                    }
+                    return;
+                }
                 zain.setAutonomousTaskActive(false);
-                zain.setZainState(ZainState.FOLLOW);
-                zain.setCurrentTask("Retreating home to recover");
-                zain.sendLocalizedToOwner(
-                    "Raat hai aur health/food kam hai — ghar ki taraf ja raha hoon!",
-                    "It's night and I'm low on health/food — heading back toward home!",
-                    "رات ہے اور صحت کم ہے، گھر کی طرف جا رہا ہوں!",
-                    ZainMood.CAUTIOUS
-                );
+                zain.setZainState(ZainState.STAY);
+                zain.setCurrentTask("Resting safely at home");
                 return;
             }
         }
@@ -128,7 +136,15 @@ public class ZainExploreGoal extends Goal {
                 if (!data.getLandmarks().containsKey("village")) {
                     data.setLandmark("village", village);
                     data.addMemory(MemoryEntry.Category.LANDMARK, "Discovered a village near " + village.toShortString());
+                    String dimId = sl.dimension().location().toString();
+                    long day = ZainCampaignManager.getWorldDay(sl);
+                    data.addWaypoint(new com.zainai.brain.ZainBrainCore.NamedLocation("village", "VILLAGE", dimId, village, true, day));
+                    data.addJournalEntry(new com.zainai.brain.ZainBrainCore.JournalEntry(
+                        com.zainai.brain.ZainBrainCore.JournalType.VILLAGE,
+                        "Observed village near " + village.toShortString(), dimId, village, day));
+                    com.zainai.brain.ZainBrainCore.completeTaskByObjectiveHint(data, "village", sl);
                     zain.awardSkillXp(SkillType.EXPLORATION, 35, "discovered a village");
+                    zain.awardSkillXp(SkillType.NAVIGATION, 12, "mapped village GPS");
                     zain.addFriendship(10);
                     zain.sendLocalizedToOwner(
                         "Oye! Wahan ek village hai: " + village.toShortString() + "!",
@@ -158,14 +174,16 @@ public class ZainExploreGoal extends Goal {
             return;
         }
 
-        int range = Math.min(22, 10 + zain.getSkills().explorationBonusRadius() / 2);
+        int profileDelta = com.zainai.brain.ZainBrainCore.getEffectiveProfile(data).getExplorationRadiusDelta();
+        int cfgRange = Math.max(8, Math.min(48, ZainConfig.COMMON.explorationRadiusBlocks.get() + profileDelta));
+        int range = Math.min(cfgRange, 10 + zain.getSkills().explorationBonusRadius() / 2);
         BlockPos bestDest = null;
         double bestScore = -Double.MAX_VALUE;
         for (int attempt = 0; attempt < 6; attempt++) {
             Vec3 dest = DefaultRandomPos.getPos(zain, range, 5);
             if (dest == null) continue;
             BlockPos destPos = BlockPos.containing(dest);
-            if (data.isNearDangerSpot(destPos, 10.0)) continue;
+            if (data.isNearDangerSpot(destPos, 10.0) || data.isNearTrapAvoidSpot(destPos, 7.0)) continue;
             // Score unvisited spots higher than already-explored terrain
             double minExploredSq = 64.0 * 64.0;
             for (BlockPos exp : data.getExploredSpots()) {
@@ -179,8 +197,8 @@ public class ZainExploreGoal extends Goal {
         }
         if (bestDest != null) {
             activeDest = bestDest;
-            zain.getNavigation().moveTo(bestDest.getX() + 0.5, bestDest.getY(), bestDest.getZ() + 0.5, 1.05D);
-            wanderCooldown = Math.max(50, ZainConfig.COMMON.aiScanCooldownTicks.get() * 2);
+            zain.getNavigation().moveTo(bestDest.getX() + 0.5, bestDest.getY(), bestDest.getZ() + 0.5, 1.20D);
+            wanderCooldown = Math.max(30, ZainConfig.COMMON.aiScanCooldownTicks.get() * 2);
             zain.awardSkillXp(SkillType.EXPLORATION, 4, "scouted terrain");
         }
     }
@@ -194,12 +212,22 @@ public class ZainExploreGoal extends Goal {
                     if (!sl.hasChunkAt(p)) continue;
                     net.minecraft.world.level.block.state.BlockState st = sl.getBlockState(p);
                     if (st.isAir()) {
-                        if (dy <= -2 && sl.getBrightness(LightLayer.SKY, p) <= 2 && sl.getBrightness(LightLayer.BLOCK, p) <= 4) {
+                        if (dy <= -2 && sl.getBrightness(LightLayer.SKY, p) <= 2 && sl.getBrightness(LightLayer.BLOCK, p) <= 4
+                            && ZainOreVisibility.hasLineOfSight(sl, zain, zain.getEyePosition(), p)) {
                             data.recordResourceSpot("cave", p, gameTime);
                         }
                         continue;
                     }
                     String path = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(st.getBlock()).getPath();
+                    if (st.is(net.minecraft.tags.BlockTags.LOGS)) {
+                        if (ZainOreVisibility.isLegitimatelyVisible(sl, zain, p)) {
+                            data.recordResourceSpot("wood", p, gameTime);
+                        }
+                        continue;
+                    }
+                    if (!path.contains("_ore")) continue;
+                    // STRICT NO X-RAY: only remember ores that are actually exposed & in line-of-sight!
+                    if (!ZainOreVisibility.isLegitimatelyVisible(sl, zain, p)) continue;
                     if (path.contains("diamond_ore")) data.recordResourceSpot("diamond", p, gameTime);
                     else if (path.contains("iron_ore")) data.recordResourceSpot("iron", p, gameTime);
                     else if (path.contains("coal_ore")) data.recordResourceSpot("coal", p, gameTime);
@@ -207,7 +235,6 @@ public class ZainExploreGoal extends Goal {
                     else if (path.contains("copper_ore")) data.recordResourceSpot("copper", p, gameTime);
                     else if (path.contains("redstone_ore")) data.recordResourceSpot("redstone", p, gameTime);
                     else if (path.contains("lapis_ore")) data.recordResourceSpot("lapis", p, gameTime);
-                    else if (st.is(net.minecraft.tags.BlockTags.LOGS)) data.recordResourceSpot("wood", p, gameTime);
                 }
             }
         }

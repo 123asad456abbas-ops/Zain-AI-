@@ -63,11 +63,46 @@ public final class ClientZainCache {
     public static int ownerDeathZ = 0;
     public static String ownerDeathDimension = "minecraft:overworld";
     public static String playstylePreset = "balanced";
+    public static String activeJobsSummary = "";
+    public static boolean independentMode = false;
+    public static String chatVerbosity = "balanced";
+    public static String progressionMode = "ask";
+    public static String gearShareMode = "upgrade_and_share";
 
     public static final List<ChatLine> chatLog = new CopyOnWriteArrayList<>();
     public static final List<Path> selectedMediaFiles = new CopyOnWriteArrayList<>();
     public static String analyzeStatus = "";
     public static String lastVoiceError = "";
+
+    // Builder Wand area selection & task HUD state
+    public static String areaDimension = "minecraft:overworld";
+    public static boolean hasAreaPos1 = false;
+    public static net.minecraft.core.BlockPos areaPos1 = net.minecraft.core.BlockPos.ZERO;
+    public static boolean hasAreaPos2 = false;
+    public static net.minecraft.core.BlockPos areaPos2 = net.minecraft.core.BlockPos.ZERO;
+    public static boolean hasAreaTask = false;
+    public static String areaTaskName = "";
+    public static String areaTaskStatus = "";
+    public static int areaDoneOps = 0;
+    public static int areaTotalOps = 0;
+    public static int areaToRemove = 0;
+    public static int areaToPlace = 0;
+    public static boolean areaRequiresConfirm = false;
+    public static boolean areaHasProtectedOverlap = false;
+    public static String areaMissingSummary = "";
+    public static String activeAreaPresetName = "";
+    public static boolean activeAreaPresetProtected = false;
+    public static boolean hasAreaHighlight = false;
+    public static String areaHighlightName = "";
+    public static String areaHighlightDim = "minecraft:overworld";
+    public static net.minecraft.core.BlockPos areaHighlightMin = net.minecraft.core.BlockPos.ZERO;
+    public static net.minecraft.core.BlockPos areaHighlightMax = net.minecraft.core.BlockPos.ZERO;
+    public static boolean areaHighlightProtected = false;
+    public static int areaHighlightColorHex = 0x38BDF8;
+    public static long areaHighlightExpiresAtMs = 0L;
+    public static int areaQueueCount = 0;
+    public static int areaUndoCount = 0;
+    public static List<com.zainai.network.S2CAreaStatePacket.PresetSummary> savedAreaPresets = new CopyOnWriteArrayList<>();
 
     private static final GeminiLiveClient LIVE_CLIENT = new GeminiLiveClient();
     private static final GeminiTextVisionClient VISION_CLIENT = new GeminiTextVisionClient();
@@ -86,9 +121,11 @@ public final class ClientZainCache {
         }));
         LIVE_CLIENT.setOnSpeakingChanged(speaking -> {
             Minecraft mc = Minecraft.getInstance();
-            if (mc.player != null && mc.getConnection() != null) {
-                mc.execute(() -> ModNetwork.CHANNEL.sendToServer(new C2SZainSpeakingPacket(speaking)));
-            }
+            mc.execute(() -> {
+                if (mc.player != null && mc.getConnection() != null) {
+                    ModNetwork.CHANNEL.sendToServer(new C2SZainSpeakingPacket(speaking));
+                }
+            });
         });
     }
 
@@ -116,6 +153,73 @@ public final class ClientZainCache {
     }
 
     private ClientZainCache() {}
+
+    /** Disconnects live voice/mic and clears stale world state when leaving a server or singleplayer world. */
+    public static void onWorldDisconnect() {
+        LIVE_CLIENT.disconnect();
+        selectedMediaFiles.clear();
+        activeBuildPlan = null;
+        hasZainLocation = false;
+        hasOwnerDeathPos = false;
+        zainEntityId = -1;
+        activeJobsSummary = "";
+        analyzeStatus = "";
+        lastVoiceError = "";
+        lastNotifiedStatus = GeminiConnectionStatus.DISCONNECTED;
+        hasAreaPos1 = false;
+        hasAreaPos2 = false;
+        hasAreaTask = false;
+        areaTaskName = "";
+        areaTaskStatus = "";
+        areaDoneOps = 0;
+        areaTotalOps = 0;
+        areaToRemove = 0;
+        areaToPlace = 0;
+        areaRequiresConfirm = false;
+        areaHasProtectedOverlap = false;
+        areaMissingSummary = "";
+        activeAreaPresetName = "";
+        activeAreaPresetProtected = false;
+        hasAreaHighlight = false;
+        areaHighlightName = "";
+        areaHighlightColorHex = 0x38BDF8;
+        areaHighlightExpiresAtMs = 0L;
+        areaQueueCount = 0;
+        areaUndoCount = 0;
+        savedAreaPresets.clear();
+    }
+
+    public static void applyAreaState(com.zainai.network.S2CAreaStatePacket pkt) {
+        if (pkt == null) return;
+        areaDimension = pkt.dimensionId;
+        hasAreaPos1 = pkt.hasPos1;
+        areaPos1 = pkt.pos1;
+        hasAreaPos2 = pkt.hasPos2;
+        areaPos2 = pkt.pos2;
+        hasAreaTask = pkt.hasTask;
+        areaTaskName = pkt.taskName;
+        areaTaskStatus = pkt.taskStatus;
+        areaDoneOps = pkt.doneOps;
+        areaTotalOps = pkt.totalOps;
+        areaToRemove = pkt.toRemove;
+        areaToPlace = pkt.toPlace;
+        areaRequiresConfirm = pkt.requiresConfirm;
+        areaHasProtectedOverlap = pkt.hasProtectedOverlap;
+        areaMissingSummary = pkt.missingSummary;
+        activeAreaPresetName = pkt.activePresetName == null ? "" : pkt.activePresetName;
+        activeAreaPresetProtected = pkt.activePresetProtected;
+        hasAreaHighlight = pkt.hasHighlight && pkt.highlightRemainingMs > 0;
+        areaHighlightName = pkt.highlightName == null ? "" : pkt.highlightName;
+        areaHighlightDim = pkt.highlightDim == null ? "minecraft:overworld" : pkt.highlightDim;
+        areaHighlightMin = pkt.highlightMin;
+        areaHighlightMax = pkt.highlightMax;
+        areaHighlightProtected = pkt.highlightProtected;
+        areaHighlightColorHex = pkt.highlightColorHex;
+        areaHighlightExpiresAtMs = hasAreaHighlight ? (System.currentTimeMillis() + pkt.highlightRemainingMs) : 0L;
+        areaQueueCount = pkt.queueCount;
+        areaUndoCount = pkt.undoCount;
+        savedAreaPresets = new CopyOnWriteArrayList<>(pkt.presets == null ? List.of() : pkt.presets);
+    }
 
     public static GeminiLiveClient getLiveClient() { return LIVE_CLIENT; }
 
@@ -161,6 +265,11 @@ public final class ClientZainCache {
         ownerDeathZ = pkt.ownerDeathZ;
         ownerDeathDimension = pkt.ownerDeathDimension == null ? "minecraft:overworld" : pkt.ownerDeathDimension;
         playstylePreset = pkt.playstylePreset == null ? "balanced" : pkt.playstylePreset;
+        activeJobsSummary = pkt.activeJobsSummary == null ? "" : pkt.activeJobsSummary;
+        independentMode = pkt.independentMode;
+        chatVerbosity = pkt.chatVerbosity == null ? "balanced" : pkt.chatVerbosity;
+        progressionMode = pkt.progressionMode == null ? "ask" : pkt.progressionMode;
+        gearShareMode = pkt.gearShareMode == null ? "upgrade_and_share" : pkt.gearShareMode;
         maybePushLiveContextUpdate();
     }
 
@@ -436,17 +545,20 @@ public final class ClientZainCache {
                         }
                         continue;
                     }
-                    byte[] bytes = Files.readAllBytes(p);
-                    if (bytes.length > 4_000_000) continue; // Keep lightweight for low-end PCs
-                    String lower = p.getFileName().toString().toLowerCase();
-                    String mime = lower.endsWith(".png") ? "image/png"
-                        : lower.endsWith(".webp") ? "image/webp" : "image/jpeg";
-                    frames.add(new GeminiTextVisionClient.MediaFrame(mime, Base64.getEncoder().encodeToString(bytes)));
+                    com.zainai.building.ImageMediaConverter.NormalizedImage norm =
+                        com.zainai.building.ImageMediaConverter.loadAndNormalize(p);
+                    if (!norm.ok()) {
+                        String errNote = norm.note();
+                        Minecraft.getInstance().execute(() -> analyzeStatus = errNote);
+                        continue;
+                    }
+                    frames.add(new GeminiTextVisionClient.MediaFrame(
+                        norm.mimeType(), Base64.getEncoder().encodeToString(norm.bytes())));
                 }
                 if (frames.isEmpty()) {
                     Minecraft.getInstance().execute(() -> {
                         if (analyzeStatus.isBlank() || analyzeStatus.startsWith("Analyzing")) {
-                            analyzeStatus = "No readable PNG/JPG or video frames found.";
+                            analyzeStatus = "No readable PNG/JPG/WEBP/GIF/BMP/TIFF or video frames found.";
                         }
                     });
                     return;
@@ -466,6 +578,40 @@ public final class ClientZainCache {
                 Minecraft.getInstance().execute(() -> analyzeStatus = msg);
             }
         }, "ZainAI-MediaAnalyze").start();
+    }
+
+    public static void analyzeVideoTutorialUrlAsync(String url, String extraPrompt) {
+        if (!com.zainai.building.VideoTutorialFetcher.isHttpUrl(url)) {
+            analyzeStatus = "Enter a valid public http:// or https:// video URL.";
+            return;
+        }
+        analyzeStatus = "Checking public tutorial metadata & captions...";
+        new Thread(() -> {
+            com.zainai.building.VideoTutorialFetcher.VideoTutorialData tutorial =
+                com.zainai.building.VideoTutorialFetcher.fetch(url);
+            if (!tutorial.ok() || (!tutorial.hasRealTranscript() && tutorial.description().length() < 40)) {
+                String honest = tutorial.honestyNote();
+                Minecraft.getInstance().execute(() -> analyzeStatus = honest);
+                return;
+            }
+            if (!GeminiApiKeyProvider.hasKey()) {
+                Minecraft.getInstance().execute(() ->
+                    analyzeStatus = "Fetched title/transcript, but no Gemini API key is configured.");
+                return;
+            }
+            String note = tutorial.honestyNote();
+            Minecraft.getInstance().execute(() -> analyzeStatus = note + " Generating plan...");
+            VISION_CLIENT.analyzeVideoTutorialAsync(tutorial, extraPrompt).thenAccept(reply ->
+                Minecraft.getInstance().execute(() -> {
+                    if (reply.ok() && !reply.text().isBlank()) {
+                        analyzeStatus = "Transcript-based plan ready! (" + (tutorial.hasRealTranscript() ? "captions used" : "description used") + ")";
+                        ModNetwork.CHANNEL.sendToServer(new C2SZainSubmitPlanPacket(reply.text()));
+                    } else {
+                        analyzeStatus = "URL analysis failed: " + reply.error();
+                    }
+                })
+            );
+        }, "ZainAI-UrlAnalyze").start();
     }
 
     private static void dispatchLiveToolCall(String name, JsonObject args) {
@@ -545,6 +691,48 @@ public final class ClientZainCache {
             case "play_emote" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
                 C2SZainCommandPacket.Action.PLAY_EMOTE,
                 args.has("emote") ? args.get("emote").getAsString() : "WAVE"));
+            case "set_independent_mode" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.SET_INDEPENDENT,
+                args.has("enabled") ? args.get("enabled").getAsString() : "toggle"));
+            case "set_chat_verbosity" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.SET_CHAT_VERBOSITY,
+                args.has("level") ? args.get("level").getAsString() : "balanced"));
+            case "set_progression_mode" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.SET_PROGRESSION_MODE,
+                args.has("mode") ? args.get("mode").getAsString() : "ask"));
+            case "set_gear_mode" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.SET_GEAR_MODE,
+                args.has("mode") ? args.get("mode").getAsString() : "upgrade_and_share"));
+            case "show_ore_levels" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.SHOW_ORE_GUIDE, ""));
+            case "enchant_gear" -> ModNetwork.CHANNEL.sendToServer(new C2SZainCommandPacket(
+                C2SZainCommandPacket.Action.ENCHANT_GEAR, ""));
+            case "save_area" -> {
+                String n = args.has("name") ? args.get("name").getAsString() : "Area";
+                ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+                    com.zainai.network.C2SAreaPresetActionPacket.Action.SAVE, n, ""));
+            }
+            case "select_area" -> {
+                String n = args.has("name") ? args.get("name").getAsString() : "";
+                ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+                    com.zainai.network.C2SAreaPresetActionPacket.Action.SELECT, n, ""));
+            }
+            case "highlight_area" -> {
+                String n = args.has("name") ? args.get("name").getAsString() : "";
+                ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+                    com.zainai.network.C2SAreaPresetActionPacket.Action.HIGHLIGHT, n, ""));
+            }
+            case "list_saved_areas" -> ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+                com.zainai.network.C2SAreaPresetActionPacket.Action.RUN_CHAT_COMMAND, "", "show my saved areas"));
+            case "run_area_task" -> {
+                String cmd = args.has("command") ? args.get("command").getAsString() : "";
+                if (!cmd.isBlank()) {
+                    ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+                        com.zainai.network.C2SAreaPresetActionPacket.Action.RUN_CHAT_COMMAND, "", cmd));
+                }
+            }
+            case "undo_area_task" -> ModNetwork.CHANNEL.sendToServer(new com.zainai.network.C2SAreaPresetActionPacket(
+                com.zainai.network.C2SAreaPresetActionPacket.Action.UNDO_LAST, "", ""));
             default -> {}
         }
     }

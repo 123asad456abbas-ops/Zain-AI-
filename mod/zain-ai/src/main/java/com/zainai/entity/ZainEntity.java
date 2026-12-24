@@ -10,6 +10,7 @@ import com.zainai.data.SkillType;
 import com.zainai.data.ZainPersonality;
 import com.zainai.data.ZainSavedData;
 import com.zainai.entity.ai.ActionCooldownTracker;
+import com.zainai.entity.ai.ZainAreaWorkGoal;
 import com.zainai.entity.ai.ZainAutonomousBrainGoal;
 import com.zainai.entity.ai.ZainBlockInteractHelper;
 import com.zainai.entity.ai.ZainBuildGoal;
@@ -17,6 +18,7 @@ import com.zainai.entity.ai.ZainCombatGoal;
 import com.zainai.entity.ai.ZainCraftGoal;
 import com.zainai.entity.ai.ZainDailyRoutineGoal;
 import com.zainai.entity.ai.ZainEconomyManager;
+import com.zainai.entity.ai.ZainEnchantGoal;
 import com.zainai.entity.ai.ZainExploreGoal;
 import com.zainai.entity.ai.ZainFarmGoal;
 import com.zainai.entity.ai.ZainFollowPlayerGoal;
@@ -77,9 +79,13 @@ import net.minecraftforge.network.NetworkHooks;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.registries.ForgeRegistries;
 
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -122,6 +128,13 @@ public class ZainEntity extends PathfinderMob {
     private int hungerTicker = 0;
     private int armorTicker = 0;
     private int awarenessTicker = 0;
+    private long lastAttackGameTick = -100L;
+    private boolean lastHitWasCrit = false;
+    private float lastAttackStrength = 1.0f;
+    private boolean lastHitBrokeShield = false;
+    private BlockPos pendingClutchWaterPos = null;
+    private int pendingClutchWaterTicks = 0;
+    private float lastFallDistanceBeforeLand = 0.0f;
     private int emoteTicksRemaining = 0;
     private long lastCreeperWarnMs = 0L;
     private long lastCrouchGreetMs = 0L;
@@ -130,6 +143,13 @@ public class ZainEntity extends PathfinderMob {
     private boolean starterKitGiven = false;
     private boolean wasOwnerLowHp = false;
     private boolean resumeBuildWhenGathered = false;
+    public record ActiveSmeltJob(BlockPos pos, String dimensionId, long readyAtGameTime, int expectedInputCount, String itemLabel) {}
+    public record ActiveCraftJob(BlockPos tablePos, String dimensionId, long readyAtGameTime, String itemLabel, ItemStack outputStack) {}
+
+    private final Map<BlockPos, ActiveSmeltJob> activeSmeltJobs = new LinkedHashMap<>();
+    private final List<ActiveCraftJob> activeCraftJobs = new ArrayList<>();
+    private boolean enchantRequestPending = false;
+
     private String pendingChestMode = "";
     private String pendingChestQuery = "";
     private int pendingChestCount = 0;
@@ -194,12 +214,15 @@ public class ZainEntity extends PathfinderMob {
     protected void registerGoals() {
         this.goalSelector.addGoal(0, new FloatGoal(this));
         this.goalSelector.addGoal(1, new ZainSurviveGoal(this));
+        this.goalSelector.addGoal(2, new com.zainai.entity.ai.ZainVerticalEscapeGoal(this));
         this.goalSelector.addGoal(2, new OpenDoorGoal(this, true));
         this.goalSelector.addGoal(3, new ZainCombatGoal(this));
+        this.goalSelector.addGoal(4, new ZainAreaWorkGoal(this));
         this.goalSelector.addGoal(4, new ZainBuildGoal(this));
         this.goalSelector.addGoal(5, new ZainMiningGoal(this));
         this.goalSelector.addGoal(6, new ZainCraftGoal(this));
         this.goalSelector.addGoal(7, new ZainSmeltAndStoreGoal(this));
+        this.goalSelector.addGoal(7, new ZainEnchantGoal(this));
         this.goalSelector.addGoal(8, new ZainFarmGoal(this));
         this.goalSelector.addGoal(8, new ZainFoodGatherGoal(this));
         this.goalSelector.addGoal(9, new ZainExploreGoal(this));
@@ -284,6 +307,20 @@ public class ZainEntity extends PathfinderMob {
         }
         setCurrentTask("Mode: " + safe.getLabel());
         syncSnapshotToOwner();
+    }
+
+    public void requestEnchantAndRepair() {
+        this.enchantRequestPending = true;
+    }
+
+    public boolean isEnchantRequestPending() {
+        return this.enchantRequestPending;
+    }
+
+    public boolean consumeEnchantRequest() {
+        if (!this.enchantRequestPending) return false;
+        this.enchantRequestPending = false;
+        return true;
     }
 
     public boolean isSpeaking() { return this.entityData.get(DATA_SPEAKING); }
@@ -791,6 +828,144 @@ public class ZainEntity extends PathfinderMob {
         this.requestedCraftItem = (item == null || item.isBlank()) ? "torch" : item.toLowerCase(Locale.ROOT);
     }
 
+    // ---- Persistent Fire-and-Forget Workstation Jobs (Furnaces & Crafting Tables) ----
+
+    public Map<BlockPos, ActiveSmeltJob> getActiveSmeltJobs() {
+        return activeSmeltJobs;
+    }
+
+    public void registerSmeltJob(BlockPos pos, String dimensionId, long readyAtGameTime, int expectedInputCount, String itemLabel) {
+        if (pos == null) return;
+        BlockPos imm = pos.immutable();
+        String safeDim = (dimensionId == null || dimensionId.isEmpty()) ? "minecraft:overworld" : dimensionId;
+        String safeLabel = (itemLabel == null || itemLabel.isBlank()) ? "item" : itemLabel;
+        activeSmeltJobs.put(imm, new ActiveSmeltJob(imm, safeDim, readyAtGameTime, Math.max(0, expectedInputCount), safeLabel));
+    }
+
+    public void removeSmeltJob(BlockPos pos) {
+        if (pos != null) activeSmeltJobs.remove(pos);
+    }
+
+    public boolean hasTrackedBusySmeltJob(String dimensionId, long nowGameTime) {
+        for (ActiveSmeltJob job : activeSmeltJobs.values()) {
+            if (job.dimensionId().equals(dimensionId) && nowGameTime < job.readyAtGameTime()) return true;
+        }
+        return false;
+    }
+
+    public List<ActiveCraftJob> getActiveCraftJobs() {
+        return activeCraftJobs;
+    }
+
+    public void registerCraftJob(BlockPos tablePos, String dimensionId, long readyAtGameTime, String itemLabel, ItemStack outputStack) {
+        if (tablePos == null || outputStack == null || outputStack.isEmpty()) return;
+        String safeDim = (dimensionId == null || dimensionId.isEmpty()) ? "minecraft:overworld" : dimensionId;
+        String safeLabel = (itemLabel == null || itemLabel.isBlank()) ? outputStack.getHoverName().getString() : itemLabel;
+        activeCraftJobs.add(new ActiveCraftJob(tablePos.immutable(), safeDim, readyAtGameTime, safeLabel, outputStack.copy()));
+    }
+
+    public boolean removeCraftJob(ActiveCraftJob job) {
+        return activeCraftJobs.remove(job);
+    }
+
+    public ActiveCraftJob findNearestReadyCraftJob(ServerLevel sl, long nowGameTime, double maxDistSq) {
+        if (sl == null || activeCraftJobs.isEmpty()) return null;
+        String dim = sl.dimension().location().toString();
+        BlockPos self = this.blockPosition();
+        ActiveCraftJob best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (ActiveCraftJob job : activeCraftJobs) {
+            if (!dim.equals(job.dimensionId())) continue;
+            if (nowGameTime < job.readyAtGameTime()) continue;
+            double d = self.distSqr(job.tablePos());
+            if (d > maxDistSq) continue;
+            if (d < bestDistSq) {
+                bestDistSq = d;
+                best = job;
+            }
+        }
+        return best;
+    }
+
+    public boolean hasReadyCraftJob(ServerLevel sl, long nowGameTime, double maxDistSq) {
+        return findNearestReadyCraftJob(sl, nowGameTime, maxDistSq) != null;
+    }
+
+    public boolean hasAnyPendingWorkstationJobs() {
+        return !activeSmeltJobs.isEmpty() || !activeCraftJobs.isEmpty();
+    }
+
+    /** Formats compact live countdowns for active furnaces & crafting tables (shown on HUD chip). */
+    public String buildActiveJobsSummary(ServerLevel sl) {
+        if (sl == null || (activeSmeltJobs.isEmpty() && activeCraftJobs.isEmpty())) return "";
+        long now = sl.getGameTime();
+        StringBuilder sb = new StringBuilder();
+        int shown = 0;
+        for (ActiveSmeltJob job : activeSmeltJobs.values()) {
+            if (shown >= 3) break;
+            long remTicks = job.readyAtGameTime() - now;
+            String label = shortenJobLabel(job.itemLabel());
+            if (!sb.isEmpty()) sb.append(" | ");
+            if (remTicks <= 0L) {
+                sb.append(label).append(" ready");
+            } else {
+                long secs = Math.max(1L, (remTicks + 19L) / 20L);
+                sb.append(label).append(" ").append(secs).append("s");
+            }
+            shown++;
+        }
+        for (ActiveCraftJob job : activeCraftJobs) {
+            if (shown >= 3) break;
+            long remTicks = job.readyAtGameTime() - now;
+            String label = shortenJobLabel(job.itemLabel());
+            if (!sb.isEmpty()) sb.append(" | ");
+            if (remTicks <= 0L) {
+                sb.append(label).append(" ready");
+            } else {
+                long secs = Math.max(1L, (remTicks + 19L) / 20L);
+                sb.append(label).append(" ").append(secs).append("s");
+            }
+            shown++;
+        }
+        int total = activeSmeltJobs.size() + activeCraftJobs.size();
+        if (total > shown) {
+            sb.append(" +").append(total - shown);
+        }
+        String res = sb.toString();
+        return res.length() > 120 ? res.substring(0, 120) : res;
+    }
+
+    private static String shortenJobLabel(String raw) {
+        if (raw == null || raw.isBlank()) return "Job";
+        String clean = raw.replace("Raw ", "").replace("1x ", "").trim();
+        if (clean.length() > 14) {
+            clean = clean.substring(0, 13).trim() + ".";
+        }
+        return clean;
+    }
+
+    /** Moves any in-progress crafting-table outputs into backpack (or drops) so items are never lost on death. */
+    private void reclaimStagedCraftJobs(boolean keepItems) {
+        if (activeCraftJobs.isEmpty()) return;
+        Iterator<ActiveCraftJob> it = activeCraftJobs.iterator();
+        while (it.hasNext()) {
+            ActiveCraftJob job = it.next();
+            ItemStack st = job.outputStack();
+            if (st != null && !st.isEmpty()) {
+                if (keepItems) {
+                    ItemStack leftover = backpack.addItem(st.copy());
+                    if (!leftover.isEmpty()) {
+                        this.spawnAtLocation(leftover);
+                    }
+                } else {
+                    this.spawnAtLocation(st.copy());
+                }
+            }
+            it.remove();
+        }
+        backpack.setChanged();
+    }
+
     public UUID getOwnerUuid() { return ownerUuid; }
     public void setOwner(Player player) {
         this.ownerUuid = player.getUUID();
@@ -846,6 +1021,30 @@ public class ZainEntity extends PathfinderMob {
             default -> romanUrdu;
         };
         sendChatToOwner(text, mood, lang);
+    }
+
+    /**
+     * Sends a localized message gated by the world's chatVerbosity setting:
+     * - "critical": always sends (minimal, quiet, balanced, expressive)
+     * - "alert": sends in quiet, balanced, expressive
+     * - "normal": sends in balanced, expressive
+     * - "chatter": sends only in expressive
+     */
+    public void sendWithVerbosity(String level, String romanUrdu, String en, String ur, ZainMood mood) {
+        String mode = "balanced";
+        if (this.level() instanceof ServerLevel sl) {
+            mode = ZainSavedData.get(sl).getChatVerbosity();
+        }
+        String lv = level == null ? "normal" : level.trim().toLowerCase(Locale.ROOT);
+        boolean allow = switch (lv) {
+            case "critical" -> true;
+            case "alert" -> !"minimal".equals(mode);
+            case "chatter" -> "expressive".equals(mode);
+            default -> "balanced".equals(mode) || "expressive".equals(mode);
+        };
+        if (allow) {
+            sendLocalizedToOwner(romanUrdu, en, ur, mood);
+        }
     }
 
     public void sendChatToOwner(String message, ZainMood mood, String lang) {
@@ -988,9 +1187,9 @@ public class ZainEntity extends PathfinderMob {
         this.level().addFreshEntity(dropped);
     }
 
-    public void dropGiftForOwner(ServerPlayer owner, String message) {
+    public boolean dropGiftForOwner(ServerPlayer owner, String message) {
         ItemStack gift = ZainInventoryManager.pickGiftItem(backpack, getFriendship());
-        if (gift.isEmpty()) return;
+        if (gift.isEmpty()) return false;
         tossStackToOwner(owner, gift);
         if (this.level() instanceof ServerLevel sl) {
             sl.sendParticles(ParticleTypes.HEART, getX(), getY() + 1.4, getZ(), 4, 0.25, 0.25, 0.25, 0.02);
@@ -1003,6 +1202,7 @@ public class ZainEntity extends PathfinderMob {
             "یہ لو دوست، تمہارے لیے چھوٹا سا تحفہ!",
             ZainMood.PLAYFUL
         );
+        return true;
     }
 
     /**
@@ -1265,7 +1465,9 @@ public class ZainEntity extends PathfinderMob {
             this.entityData.set(DATA_STATE, data.getState().name());
             this.entityData.set(DATA_MOOD, data.getMood().name());
             giveStarterKitIfNeeded();
-            data.setCompanionUuid(this.getUUID());
+            if (data.getCompanionUuid() == null) {
+                data.setCompanionUuid(this.getUUID());
+            }
         }
 
         // Slow hunger & energy drain during heavy physical activity
@@ -1296,11 +1498,41 @@ public class ZainEntity extends PathfinderMob {
             }
         }
 
-        // Periodic armor & offhand upgrade check
+        // Real fall-clutching (water bucket / block clutch) & post-landing water scoop
+        if (this.level() instanceof ServerLevel slClutch) {
+            if (!this.onGround() && this.fallDistance >= 4.5f && this.getDeltaMovement().y < -0.25D) {
+                lastFallDistanceBeforeLand = Math.max(lastFallDistanceBeforeLand, this.fallDistance);
+                BlockPos placedWater = com.zainai.entity.ai.ZainBlockNavigator.tryWaterBucketClutch(this, slClutch);
+                if (placedWater != null) {
+                    pendingClutchWaterPos = placedWater;
+                    pendingClutchWaterTicks = 60;
+                    ZainSavedData.get(slClutch).getCombatExperience().recordTechnique("fall", "water_clutch", true, false, slClutch.getGameTime());
+                } else if (com.zainai.entity.ai.ZainBlockNavigator.tryBlockClutch(this, slClutch)) {
+                    ZainSavedData.get(slClutch).getCombatExperience().recordTechnique("fall", "block_clutch", true, false, slClutch.getGameTime());
+                }
+            } else if (this.onGround()) {
+                lastFallDistanceBeforeLand = 0.0f;
+                if (pendingClutchWaterPos != null) {
+                    if (com.zainai.entity.ai.ZainBlockNavigator.tryPickupClutchWater(this, slClutch, pendingClutchWaterPos)
+                        || --pendingClutchWaterTicks <= 0) {
+                        pendingClutchWaterPos = null;
+                        pendingClutchWaterTicks = 0;
+                    }
+                }
+            }
+        }
+
+        // Periodic armor & offhand upgrade check (prefer emergency totem at very low HP)
         if (++armorTicker >= 60) {
             armorTicker = 0;
             ZainInventoryManager.equipBestArmor(this);
-            ZainInventoryManager.equipBestOffhandShield(this);
+            if (this.getHealth() < this.getMaxHealth() * 0.30f) {
+                if (!ZainInventoryManager.equipEmergencyTotemOffhand(this)) {
+                    ZainInventoryManager.equipBestOffhandShield(this);
+                }
+            } else {
+                ZainInventoryManager.equipBestOffhandShield(this);
+            }
         }
 
         // Monitor owner safety (react when player is hurt)
@@ -1607,15 +1839,101 @@ public class ZainEntity extends PathfinderMob {
         return hit;
     }
 
+    public boolean wasLastHitCritical() { return lastHitWasCrit; }
+    public float getLastAttackStrength() { return lastAttackStrength; }
+    public boolean didLastHitBreakShield() { return lastHitBrokeShield; }
+    public long getLastAttackGameTick() { return lastAttackGameTick; }
+
+    public float getCurrentAttackStrength() {
+        long now = this.level().getGameTime();
+        int elapsed = (int) Math.max(0L, now - lastAttackGameTick);
+        return com.zainai.entity.ai.MinecraftGameKnowledge.getAttackStrengthScale(this.getMainHandItem(), elapsed);
+    }
+
     @Override
     public boolean doHurtTarget(Entity target) {
         ItemStack main = this.getMainHandItem();
+        long now = this.level().getGameTime();
+        int elapsed = (int) Math.max(0L, now - lastAttackGameTick);
+        float strength = com.zainai.entity.ai.MinecraftGameKnowledge.getAttackStrengthScale(main, elapsed);
+        lastAttackStrength = strength;
+        lastAttackGameTick = now;
+        lastHitWasCrit = false;
+        lastHitBrokeShield = false;
+
+        float weaponBonus = ZainInventoryManager.getDirectWeaponAttackBonus(main);
         float attrDmg = (float) this.getAttributeValue(Attributes.ATTACK_DAMAGE);
-        float expectedDmg = 4.5f + ZainInventoryManager.getDirectWeaponAttackBonus(main);
-        float base = Math.max(attrDmg, expectedDmg);
-        float bonus = getSkills().combatDamageBonus();
-        boolean hit = target.hurt(this.damageSources().mobAttack(this), base + bonus);
+        // Base damage strictly mirrors authentic player weapon scaling (no artificial buffs)
+        float base = weaponBonus > 0f ? Math.max(weaponBonus, 1.0f + weaponBonus) : Math.min(attrDmg, 3.0f);
+        float skillBonus = Math.min(2.0f, getSkills().combatDamageBonus());
+        float enchBonus = target instanceof LivingEntity le
+            ? com.zainai.entity.ai.MinecraftGameKnowledge.getEnchantmentDamageBonus(main, le)
+            : 0.0f;
+
+        // Apply authentic vanilla 1.9+ attack cooldown multiplier
+        float cdMult = com.zainai.entity.ai.MinecraftGameKnowledge.getVanillaCooldownDamageMultiplier(strength);
+        float damage = base * cdMult + enchBonus * strength + skillBonus * cdMult;
+
+        // Optional modded/backport Mace smash damage scaling (NEVER triggers on normal 1.20.1 items)
+        boolean maceSmash = com.zainai.entity.ai.MinecraftGameKnowledge.canPerformMaceSmash(this, main);
+        if (maceSmash) {
+            float extraFall = Math.min(20.0f, this.fallDistance);
+            damage += Math.min(18.0f, extraFall * 2.2f);
+            this.fallDistance = 0.0f;
+        }
+
+        // Authentic vanilla Java Edition critical-hit check (requires falling, sprint OFF, grounded=false, cooldown > 0.9)
+        boolean isCrit = !maceSmash && com.zainai.entity.ai.MinecraftGameKnowledge.canPerformCriticalHit(this, strength);
+        if (isCrit) {
+            damage *= 1.5f;
+        }
+
+        // Real Axe shield-disable mechanic against blocking players/targets
+        boolean targetWasBlocking = target instanceof LivingEntity leBlock && leBlock.isBlocking();
+        if (targetWasBlocking && main.getItem() instanceof net.minecraft.world.item.AxeItem && target instanceof Player pTarget) {
+            pTarget.disableShield(true);
+            lastHitBrokeShield = true;
+            if (this.level() instanceof ServerLevel slSnd) {
+                slSnd.playSound(null, pTarget.blockPosition(), SoundEvents.SHIELD_BREAK, net.minecraft.sounds.SoundSource.PLAYERS, 0.9f, 0.95f);
+            }
+        }
+
+        // Apply real Fire Aspect BEFORE/ON hit
+        int fireAspect = com.zainai.entity.ai.MinecraftGameKnowledge.getFireAspectLevel(main);
+        boolean hit = target.hurt(this.damageSources().mobAttack(this), damage);
         if (hit) {
+            if (isCrit) {
+                lastHitWasCrit = true;
+                if (this.level() instanceof ServerLevel slCrit) {
+                    slCrit.sendParticles(
+                        ParticleTypes.CRIT,
+                        target.getX(), target.getY(0.5D), target.getZ(),
+                        12, 0.25D, 0.25D, 0.25D, 0.15D
+                    );
+                    slCrit.playSound(null, this.blockPosition(), SoundEvents.PLAYER_ATTACK_CRIT, net.minecraft.sounds.SoundSource.PLAYERS, 0.9f, 1.0f);
+                }
+            } else if (maceSmash && this.level() instanceof ServerLevel slSmash) {
+                slSmash.sendParticles(
+                    ParticleTypes.EXPLOSION,
+                    target.getX(), target.getY(0.3D), target.getZ(),
+                    1, 0.0D, 0.0D, 0.0D, 0.0D
+                );
+                slSmash.playSound(null, this.blockPosition(), SoundEvents.ANVIL_LAND, net.minecraft.sounds.SoundSource.PLAYERS, 0.7f, 0.85f);
+            }
+
+            if (fireAspect > 0 && !target.fireImmune()) {
+                target.setSecondsOnFire(fireAspect * 4);
+            }
+
+            // Authentic knockback (boosted slightly by sprint or Knockback enchantment)
+            int kbLevel = com.zainai.entity.ai.MinecraftGameKnowledge.getKnockbackLevel(main);
+            float kbStrength = (this.isSprinting() && strength > 0.9f ? 0.5f : 0.25f) + kbLevel * 0.5f;
+            if (target instanceof LivingEntity leKb && kbStrength > 0.0f) {
+                double dx = target.getX() - this.getX();
+                double dz = target.getZ() - this.getZ();
+                leKb.knockback(kbStrength, -dx, -dz);
+            }
+
             if (!main.isEmpty() && main.isDamageableItem() && this.level() instanceof ServerLevel) {
                 main.hurtAndBreak(1, this, e -> e.broadcastBreakEvent(InteractionHand.MAIN_HAND));
             }
@@ -1675,14 +1993,18 @@ public class ZainEntity extends PathfinderMob {
     public void die(DamageSource source) {
         if (this.level() instanceof ServerLevel sl) {
             releaseForcedChunkTicket(sl);
+            com.zainai.entity.ai.ZainTabListManager.removeFromAll(sl.getServer());
             ZainSavedData data = ZainSavedData.get(sl);
             boolean keep = ZainConfig.COMMON.keepInventoryOnDeath.get() || data.isIndependentMode();
+            // Never lose staged crafting-table items when Zain dies
+            reclaimStagedCraftJobs(keep);
             if (keep) {
                 data.setSavedBackpack(captureInventorySnapshot());
             } else {
                 data.clearSavedBackpack();
             }
             data.recordDeath(this.blockPosition(), sl.dimension().location().toString(), !keep);
+            com.zainai.expansion.ZainDeathRecoveryManager.recordDetailedDeath(sl, data, this.blockPosition(), source.getMsgId(), !keep);
             int delaySecs = ZainConfig.COMMON.respawnDelaySeconds.get();
             if (ZainConfig.COMMON.autoRespawnOnDeath.get()) {
                 data.scheduleRespawn(sl.getServer().overworld().getGameTime() + (delaySecs * 20L));
@@ -1741,6 +2063,33 @@ public class ZainEntity extends PathfinderMob {
             }
         }
         tag.put("Backpack", invTag);
+
+        ListTag smeltTag = new ListTag();
+        for (ActiveSmeltJob job : activeSmeltJobs.values()) {
+            CompoundTag jt = new CompoundTag();
+            jt.putLong("Pos", job.pos().asLong());
+            jt.putString("Dim", job.dimensionId());
+            jt.putLong("ReadyAt", job.readyAtGameTime());
+            jt.putInt("Count", job.expectedInputCount());
+            jt.putString("Label", job.itemLabel());
+            smeltTag.add(jt);
+        }
+        tag.put("ActiveSmeltJobs", smeltTag);
+
+        ListTag craftTag = new ListTag();
+        for (ActiveCraftJob job : activeCraftJobs) {
+            if (job.outputStack() == null || job.outputStack().isEmpty()) continue;
+            CompoundTag jt = new CompoundTag();
+            jt.putLong("Pos", job.tablePos().asLong());
+            jt.putString("Dim", job.dimensionId());
+            jt.putLong("ReadyAt", job.readyAtGameTime());
+            jt.putString("Label", job.itemLabel());
+            CompoundTag stackTag = new CompoundTag();
+            job.outputStack().save(stackTag);
+            jt.put("Output", stackTag);
+            craftTag.add(jt);
+        }
+        tag.put("ActiveCraftJobs", craftTag);
     }
 
     @Override
@@ -1748,7 +2097,7 @@ public class ZainEntity extends PathfinderMob {
         super.readAdditionalSaveData(tag);
         if (tag.hasUUID("OwnerUuid")) ownerUuid = tag.getUUID("OwnerUuid");
         starterKitGiven = tag.getBoolean("StarterKit");
-        if (tag.contains("FoodLevel")) setFoodLevel(tag.getInt("FoodLevel"));
+        if (tag.contains("FoodLevel")) setFoodLevel(Math.max(0, Math.min(20, tag.getInt("FoodLevel"))));
         if (tag.contains("MineTarget")) requestedMineTarget = tag.getString("MineTarget");
         if (tag.contains("MineCount")) requestedMineCount = Math.max(0, tag.getInt("MineCount"));
         if (tag.contains("ProtectMode")) protectMode = tag.getBoolean("ProtectMode");
@@ -1771,6 +2120,35 @@ public class ZainEntity extends PathfinderMob {
             if (slot >= 0 && slot < backpack.getContainerSize()) {
                 backpack.setItem(slot, ItemStack.of(slotTag));
             }
+        }
+
+        activeSmeltJobs.clear();
+        ListTag smeltTag = tag.getList("ActiveSmeltJobs", Tag.TAG_COMPOUND);
+        for (int i = 0; i < smeltTag.size(); i++) {
+            CompoundTag jt = smeltTag.getCompound(i);
+            BlockPos pos = BlockPos.of(jt.getLong("Pos"));
+            activeSmeltJobs.put(pos, new ActiveSmeltJob(
+                pos,
+                jt.getString("Dim"),
+                jt.getLong("ReadyAt"),
+                Math.max(0, jt.getInt("Count")),
+                jt.getString("Label")
+            ));
+        }
+
+        activeCraftJobs.clear();
+        ListTag craftTag = tag.getList("ActiveCraftJobs", Tag.TAG_COMPOUND);
+        for (int i = 0; i < craftTag.size(); i++) {
+            CompoundTag jt = craftTag.getCompound(i);
+            ItemStack out = ItemStack.of(jt.getCompound("Output"));
+            if (out.isEmpty()) continue;
+            activeCraftJobs.add(new ActiveCraftJob(
+                BlockPos.of(jt.getLong("Pos")),
+                jt.getString("Dim"),
+                jt.getLong("ReadyAt"),
+                jt.getString("Label"),
+                out
+            ));
         }
     }
 
@@ -1811,7 +2189,7 @@ public class ZainEntity extends PathfinderMob {
         for (int[] off : offsets) {
             for (int dy = 2; dy >= -3; dy--) {
                 BlockPos cand = anchor.offset(off[0], dy, off[1]);
-                if (!level.isInWorldBounds(cand)) continue;
+                if (!level.isInWorldBounds(cand) || !level.hasChunkAt(cand)) continue;
                 BlockState floor = level.getBlockState(cand.below());
                 BlockState body = level.getBlockState(cand);
                 BlockState head = level.getBlockState(cand.above());
@@ -1867,7 +2245,30 @@ public class ZainEntity extends PathfinderMob {
                 "Joined " + player.getGameProfile().getName() + " at " + pos.toShortString());
         }
         ZainAiMod.LOGGER.info("{} Zain companion at {}", isRespawn ? "Respawned" : "Spawned", pos.toShortString());
+        if (level.getServer() != null) {
+            com.zainai.entity.ai.ZainTabListManager.syncAll(level.getServer(), true);
+        }
         return zain;
+    }
+
+    /**
+     * Restores safe navigation state after a TPA arrival and resumes a compatible previous task.
+     */
+    public void clearPendingTpaAfterArrival(ServerLevel targetLevel, ZainSavedData data, ZainState prevState, String prevTask) {
+        this.getNavigation().stop();
+        this.setSprinting(false);
+        this.markOwnerCommandActive(1200L);
+        if (prevState != null && (prevState == ZainState.MINE || prevState == ZainState.FARM
+            || prevState == ZainState.BUILD || prevState == ZainState.CRAFT)) {
+            this.setZainState(ZainState.FOLLOW);
+            this.setCurrentTask("Arrived — paused: " + (prevTask == null || prevTask.isBlank() ? prevState.getLabel() : prevTask));
+        } else {
+            this.setZainState(ZainState.FOLLOW);
+            this.setCurrentTask("Right beside you");
+        }
+        if (data != null) {
+            data.clearTpaPreTask();
+        }
     }
 
     public static ZainEntity findOrSummon(ServerLevel level, ServerPlayer player) {

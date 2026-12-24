@@ -19,6 +19,8 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -35,6 +37,30 @@ import java.util.Set;
  * - Tracks legitimate production/consumption totals with zero free item generation or duplication.
  */
 public final class ZainEconomyManager {
+    public enum StockStatus {
+        WELL_STOCKED("Well stocked"),
+        SUFFICIENT("Sufficient"),
+        RUNNING_LOW("Running low"),
+        CRITICALLY_LOW("Critically low");
+
+        private final String displayName;
+        StockStatus(String displayName) { this.displayName = displayName; }
+        public String getDisplayName() { return displayName; }
+    }
+
+    public record ResourceNeed(
+        String key,
+        String label,
+        int priority,
+        int chestCount,
+        int bagCount,
+        int total,
+        int target,
+        int missing,
+        StockStatus status,
+        boolean dynamicallyBoosted
+    ) {}
+
     private ZainEconomyManager() {}
 
     public static String categorizeItem(ItemStack stack) {
@@ -111,17 +137,21 @@ public final class ZainEconomyManager {
     }
 
     /**
-     * Records what categories actually exist inside a physically opened container into ZainSavedData.
-     * Called automatically whenever Zain inspects, deposits into, or retrieves from a chest/barrel.
+     * Records what categories AND exact item counts actually exist inside a physically opened
+     * container into ZainSavedData. Called automatically whenever Zain inspects, deposits into,
+     * or retrieves from a chest/barrel.
      */
     public static void indexContainer(ServerLevel sl, BlockPos pos, Container container) {
         if (sl == null || pos == null || container == null) return;
         ZainSavedData data = ZainSavedData.get(sl);
         Set<String> cats = new LinkedHashSet<>();
+        Map<String, Integer> itemCounts = new LinkedHashMap<>();
         for (int i = 0; i < container.getContainerSize(); i++) {
             ItemStack st = container.getItem(i);
             if (st.isEmpty()) continue;
             cats.add(categorizeItem(st));
+            String path = BuiltInRegistries.ITEM.getKey(st.getItem()).getPath().toLowerCase(Locale.ROOT);
+            itemCounts.merge(path, st.getCount(), Integer::sum);
         }
         if (cats.isEmpty()) {
             data.removeStorageAt(pos);
@@ -130,8 +160,236 @@ public final class ZainEconomyManager {
         for (String cat : cats) {
             data.recordStorageLocation(cat, pos);
         }
+        data.recordStorageItemCounts(pos, itemCounts);
         String dimId = sl.dimension().location().toString();
         data.recordStorageSummary(pos, dimId + "|" + String.join(",", cats));
+    }
+
+    /**
+     * Chest-first multi-chest audit across ALL known accessible base chests (plus nearby radius 16).
+     * Respects dirty flag and cooldown so the server main thread is never spammed with redundant scans.
+     */
+    public static int auditAllBaseStorage(ZainEntity zain, ServerLevel sl, boolean force) {
+        if (zain == null || sl == null) return 0;
+        ZainSavedData data = ZainSavedData.get(sl);
+        long nowMs = System.currentTimeMillis();
+        long cooldownMs = ZainConfig.COMMON.storageAuditCooldownSeconds.get() * 1000L;
+        if (!force && !data.isStorageDirty() && (nowMs - data.getLastStorageAuditMs()) < cooldownMs) {
+            return data.getAllUniqueIndexedChests().size();
+        }
+
+        Set<BlockPos> targets = new LinkedHashSet<>();
+        for (BlockPos p : data.getAllUniqueIndexedChests()) {
+            if (p != null) targets.add(p.immutable());
+        }
+        // Also discover newly placed chests near Zain and near base home
+        scanChestsAround(sl, zain.blockPosition(), 16, targets);
+        String dimId = sl.dimension().location().toString();
+        if (data.hasHome(dimId)) {
+            BlockPos home = data.getHome(dimId);
+            if (home != null && sl.hasChunkAt(home)) {
+                scanChestsAround(sl, home, 16, targets);
+            }
+        }
+
+        List<BlockPos> broken = new ArrayList<>();
+        int scanned = 0;
+        for (BlockPos pos : targets) {
+            if (!matchesDimension(data, sl, pos)) continue;
+            if (!sl.hasChunkAt(pos)) continue; // safely skip unloaded chunks
+            BlockEntity be = sl.getBlockEntity(pos);
+            if (!ZainBlockInteractHelper.isStorageContainer(be)) {
+                broken.add(pos);
+                continue;
+            }
+            Container c = ZainBlockInteractHelper.resolveContainer(sl, pos);
+            if (c != null) {
+                indexContainer(sl, pos, c);
+                scanned++;
+            }
+        }
+        for (BlockPos bad : broken) {
+            data.removeStorageAt(bad);
+        }
+        data.markStorageAudited(nowMs);
+        return scanned;
+    }
+
+    private static void scanChestsAround(ServerLevel sl, BlockPos center, int radius, Set<BlockPos> out) {
+        for (int dx = -radius; dx <= radius; dx += 2) {
+            for (int dy = -4; dy <= 4; dy++) {
+                for (int dz = -radius; dz <= radius; dz += 2) {
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (!sl.hasChunkAt(p)) continue;
+                    BlockEntity be = sl.getBlockEntity(p);
+                    if (ZainBlockInteractHelper.isStorageContainer(be)) {
+                        out.add(p.immutable());
+                    }
+                }
+            }
+        }
+    }
+
+    public static int getBaseStockTarget(String resourceKey) {
+        if (resourceKey == null) return 0;
+        return switch (resourceKey.toLowerCase(Locale.ROOT)) {
+            case "wood" -> ZainConfig.COMMON.baseWoodTarget.get();
+            case "iron" -> ZainConfig.COMMON.baseIronTarget.get();
+            case "diamond" -> ZainConfig.COMMON.baseDiamondTarget.get();
+            case "food" -> ZainConfig.COMMON.baseFoodTarget.get();
+            case "stone", "cobblestone" -> ZainConfig.COMMON.baseCobbleTarget.get();
+            case "copper_gold", "copper", "gold" -> Math.max(16, ZainConfig.COMMON.baseIronTarget.get() / 2);
+            case "coal" -> ZainConfig.COMMON.baseCoalTarget.get();
+            case "redstone" -> ZainConfig.COMMON.baseRedstoneTarget.get();
+            case "lapis" -> ZainConfig.COMMON.baseLapisTarget.get();
+            default -> 0;
+        };
+    }
+
+    public static StockStatus getStockStatus(int total, int target) {
+        if (target <= 0) return StockStatus.SUFFICIENT;
+        double ratio = (double) total / target;
+        if (ratio >= 1.25) return StockStatus.WELL_STOCKED;
+        if (ratio >= 1.0) return StockStatus.SUFFICIENT;
+        if (ratio >= 0.35) return StockStatus.RUNNING_LOW;
+        return StockStatus.CRITICALLY_LOW;
+    }
+
+    public static int getChestStockCount(ZainSavedData data, ServerLevel sl, String resourceKey) {
+        if (data == null || sl == null || resourceKey == null) return 0;
+        String rk = resourceKey.toLowerCase(Locale.ROOT);
+        int total = 0;
+        for (Map.Entry<Long, Map<String, Integer>> entry : data.getAllStorageItemCounts().entrySet()) {
+            BlockPos pos = BlockPos.of(entry.getKey());
+            if (!matchesDimension(data, sl, pos)) continue;
+            for (Map.Entry<String, Integer> itemEntry : entry.getValue().entrySet()) {
+                if (itemPathMatchesResource(itemEntry.getKey(), rk)) {
+                    total += itemEntry.getValue();
+                }
+            }
+        }
+        return total;
+    }
+
+    public static int getBackpackStockCount(SimpleContainer inv, String resourceKey) {
+        if (inv == null || resourceKey == null) return 0;
+        return switch (resourceKey.toLowerCase(Locale.ROOT)) {
+            case "wood" -> ZainResourcePlanner.countAllLogs(inv);
+            case "iron" -> ZainResourcePlanner.countIron(inv) + ZainInventoryManager.countItem(inv, Items.RAW_IRON);
+            case "diamond" -> ZainResourcePlanner.countDiamond(inv);
+            case "food" -> ZainResourcePlanner.countAllFood(inv);
+            case "stone", "cobblestone" -> ZainResourcePlanner.countCobbleAndStone(inv);
+            case "copper_gold" -> ZainResourcePlanner.countGold(inv)
+                + ZainInventoryManager.countItem(inv, Items.RAW_GOLD)
+                + ZainInventoryManager.countItem(inv, Items.COPPER_INGOT)
+                + ZainInventoryManager.countItem(inv, Items.RAW_COPPER);
+            case "coal" -> ZainResourcePlanner.countFuel(inv);
+            case "redstone" -> ZainResourcePlanner.countRedstone(inv);
+            case "lapis" -> ZainResourcePlanner.countLapis(inv);
+            default -> 0;
+        };
+    }
+
+    public static int getCombinedStock(ServerLevel sl, ZainEntity zain, String resourceKey) {
+        if (sl == null || zain == null) return 0;
+        return getChestStockCount(ZainSavedData.get(sl), sl, resourceKey)
+            + getBackpackStockCount(zain.getBackpack(), resourceKey);
+    }
+
+    public static int getMissingAmount(ServerLevel sl, ZainEntity zain, String resourceKey) {
+        int target = getBaseStockTarget(resourceKey);
+        return Math.max(0, target - getCombinedStock(sl, zain, resourceKey));
+    }
+
+    private static boolean itemPathMatchesResource(String path, String resourceKey) {
+        if (path == null || path.isEmpty()) return false;
+        return switch (resourceKey) {
+            case "wood" -> path.endsWith("_log") || path.endsWith("_stem");
+            case "iron" -> path.equals("iron_ingot") || path.equals("raw_iron") || path.equals("iron_ore") || path.equals("deepslate_iron_ore");
+            case "diamond" -> path.equals("diamond") || path.equals("diamond_ore") || path.equals("deepslate_diamond_ore");
+            case "food" -> isLikelyEdiblePath(path);
+            case "stone", "cobblestone" -> path.equals("cobblestone") || path.equals("cobbled_deepslate") || path.equals("stone");
+            case "copper_gold" -> path.equals("gold_ingot") || path.equals("raw_gold") || path.equals("copper_ingot") || path.equals("raw_copper");
+            case "coal" -> path.equals("coal") || path.equals("charcoal");
+            case "redstone" -> path.equals("redstone");
+            case "lapis" -> path.equals("lapis_lazuli");
+            default -> path.equals(resourceKey) || path.contains(resourceKey);
+        };
+    }
+
+    private static boolean isLikelyEdiblePath(String path) {
+        return path.equals("bread") || path.startsWith("cooked_") || path.equals("apple")
+            || path.equals("golden_apple") || path.equals("golden_carrot") || path.equals("carrot")
+            || path.equals("baked_potato") || path.equals("pumpkin_pie") || path.equals("steak")
+            || path.equals("beetroot_soup") || path.equals("mushroom_stew") || path.equals("sweet_berries");
+    }
+
+    /**
+     * Builds the ordered, dynamic resource priority queue:
+     * HIGH: Wood (1), Iron (2), Diamonds (3)
+     * MEDIUM: Food (4), Stone/Cobble (5), Copper/Gold (6)
+     * LOW: Coal (7), Redstone (8), Lapis (9)
+     * Dynamic rule: if smelting raw ores/food or running active furnace jobs and Coal is below target,
+     * Coal is dynamically boosted to Priority 2 ahead of Medium tasks.
+     */
+    public static List<ResourceNeed> buildPrioritizedResourceNeeds(ZainEntity zain, ServerLevel sl) {
+        ZainSavedData data = ZainSavedData.get(sl);
+        SimpleContainer inv = zain.getBackpack();
+        boolean needsSmeltingFuel = ZainResourcePlanner.countRawOres(inv) > 0
+            || ZainResourcePlanner.countRawFood(inv) > 0
+            || !zain.getActiveSmeltJobs().isEmpty();
+
+        List<ResourceNeed> list = new ArrayList<>();
+        list.add(buildNeed(data, sl, inv, "wood", "Wood Logs", 1, false));
+        list.add(buildNeed(data, sl, inv, "iron", "Iron", 2, false));
+        list.add(buildNeed(data, sl, inv, "diamond", "Diamonds", 3, false));
+        list.add(buildNeed(data, sl, inv, "food", "Food", 4, false));
+        list.add(buildNeed(data, sl, inv, "stone", "Cobble/Stone", 5, false));
+        list.add(buildNeed(data, sl, inv, "copper_gold", "Copper/Gold", 6, false));
+
+        int coalMissing = getMissingAmount(sl, zain, "coal");
+        boolean boostCoal = needsSmeltingFuel && (coalMissing > 0 || ZainResourcePlanner.countFuel(inv) < 6);
+        list.add(buildNeed(data, sl, inv, "coal", "Coal/Fuel", boostCoal ? 2 : 7, boostCoal));
+        list.add(buildNeed(data, sl, inv, "redstone", "Redstone", 8, false));
+        list.add(buildNeed(data, sl, inv, "lapis", "Lapis Lazuli", 9, false));
+
+        list.sort(Comparator.comparingInt(ResourceNeed::priority)
+            .thenComparingInt(n -> n.status() == StockStatus.CRITICALLY_LOW ? 0 : 1));
+        return list;
+    }
+
+    private static ResourceNeed buildNeed(
+        ZainSavedData data, ServerLevel sl, SimpleContainer inv,
+        String key, String label, int priority, boolean boosted
+    ) {
+        int chestCount = getChestStockCount(data, sl, key);
+        int bagCount = getBackpackStockCount(inv, key);
+        int total = chestCount + bagCount;
+        int target = getBaseStockTarget(key);
+        int missing = Math.max(0, target - total);
+        return new ResourceNeed(key, label, priority, chestCount, bagCount, total, target, missing,
+            getStockStatus(total, target), boosted);
+    }
+
+    public static String buildFullStorageAuditReport(ZainEntity zain, ServerLevel sl) {
+        if (zain == null || sl == null) return "Storage audit unavailable.";
+        ZainSavedData data = ZainSavedData.get(sl);
+        int uniqueChests = data.getAllUniqueIndexedChests().size();
+        List<ResourceNeed> needs = buildPrioritizedResourceNeeds(zain, sl);
+        StringBuilder sb = new StringBuilder();
+        sb.append("Base Storage Audit (").append(uniqueChests).append(" chest(s)): ");
+        for (int i = 0; i < needs.size(); i++) {
+            ResourceNeed n = needs.get(i);
+            if (i > 0) sb.append(" | ");
+            sb.append(n.label()).append(": ")
+              .append(n.total()).append("/").append(n.target())
+              .append(" (C:").append(n.chestCount()).append("+B:").append(n.bagCount()).append(")")
+              .append(" [").append(n.status().getDisplayName());
+            if (n.missing() > 0) sb.append(", need ").append(n.missing());
+            if (n.dynamicallyBoosted()) sb.append(", BOOSTED");
+            sb.append("]");
+        }
+        return sb.toString();
     }
 
     /** Returns true if a remembered storage summary matches the given level's dimension (or has no dim tag yet). */
@@ -144,14 +402,27 @@ public final class ZainEconomyManager {
 
     /**
      * Picks the smartest storage container to deposit Zain's current surplus items:
-     * checks ALL remembered chests matching the dominant surplus category (nearest with free space),
-     * prunes broken chests automatically, and falls back to the nearest free container in radius.
+     * 1) Prefers a chest that ALREADY holds the exact same dominant item (prevents scattering).
+     * 2) Falls back to chests matching the dominant category with free space.
+     * 3) Prunes broken chests automatically, then falls back to nearest free container in radius.
      */
     public static BlockPos findBestStorageForDeposit(ZainEntity zain, ServerLevel sl, int radius) {
         ZainSavedData data = ZainSavedData.get(sl);
+        String dominantItem = findDominantSurplusItemPath(zain, data);
         String dominantCat = findDominantSurplusCategory(zain, data);
         double maxDistSq = (radius + 10.0) * (radius + 10.0);
         BlockPos origin = zain.blockPosition();
+        if (dominantItem != null) {
+            List<BlockPos> matchingItemChests = new ArrayList<>();
+            for (Map.Entry<Long, Map<String, Integer>> entry : data.getAllStorageItemCounts().entrySet()) {
+                if (entry.getValue().containsKey(dominantItem)) {
+                    matchingItemChests.add(BlockPos.of(entry.getKey()));
+                }
+            }
+            BlockPos exactMatch = pickNearestValidChest(data, sl, origin, maxDistSq,
+                matchingItemChests, ZainInventoryManager::containerHasFreeSpace);
+            if (exactMatch != null) return exactMatch;
+        }
         if (dominantCat != null) {
             BlockPos best = pickNearestValidChest(data, sl, origin, maxDistSq,
                 data.getStorageLocationList(dominantCat),
@@ -160,6 +431,26 @@ public final class ZainEconomyManager {
         }
         return ZainInventoryManager.findNearestStorageContainer(
             sl, origin, radius, ZainInventoryManager::containerHasFreeSpace);
+    }
+
+    private static String findDominantSurplusItemPath(ZainEntity zain, ZainSavedData data) {
+        SimpleContainer inv = zain.getBackpack();
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty() || isProtectedReserve(zain, data, st)) continue;
+            String path = BuiltInRegistries.ITEM.getKey(st.getItem()).getPath().toLowerCase(Locale.ROOT);
+            counts.merge(path, st.getCount(), Integer::sum);
+        }
+        String bestKey = null;
+        int bestCount = 0;
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            if (e.getValue() > bestCount) {
+                bestCount = e.getValue();
+                bestKey = e.getKey();
+            }
+        }
+        return bestKey;
     }
 
     /**

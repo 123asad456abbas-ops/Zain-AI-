@@ -31,7 +31,7 @@ public class ZainAiMod {
 
         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, ZainConfig.COMMON_SPEC);
         ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, ZainConfig.CLIENT_SPEC);
-        LOGGER.info("Zain AI companion mod initialized (Forge 1.20.1 / Java 17).");
+        LOGGER.info("Zain AI by TracerGaming initialized (Forge 1.20.1 / Java 17).");
     }
 
     private void commonSetup(final FMLCommonSetupEvent event) {

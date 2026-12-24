@@ -48,7 +48,17 @@ public final class ZainHudOverlay implements IGuiOverlay {
             || status == GeminiConnectionStatus.CONNECTING
             || status == GeminiConnectionStatus.ERROR;
         boolean showBuildPrompt = plan != null && !plan.isApproved();
-        if (!showMic && !showBuildPrompt) return;
+        boolean showTimers = false;
+        try {
+            showTimers = ZainConfig.CLIENT.showWorkstationTimers.get()
+                && ClientZainCache.activeJobsSummary != null
+                && !ClientZainCache.activeJobsSummary.isBlank();
+        } catch (IllegalStateException ignored) {}
+        boolean showHighlight = ClientZainCache.hasAreaHighlight
+            && ClientZainCache.areaHighlightExpiresAtMs > System.currentTimeMillis();
+        boolean showArea = ClientZainCache.hasAreaPos1 || ClientZainCache.hasAreaPos2
+            || ClientZainCache.hasAreaTask || showHighlight;
+        if (!showMic && !showBuildPrompt && !showTimers && !showArea) return;
 
         int x = 8;
         int y = 8;
@@ -74,6 +84,97 @@ public final class ZainHudOverlay implements IGuiOverlay {
             g.fill(x, y, x + 178, y + 16, 0xCC111827);
             g.fill(x, y, x + 3, y + 16, 0xFFF59E0B);
             g.drawString(mc.font, "Build waiting approval (Z)", x + 8, y + 4, 0xFFFDE68A, false);
+            y += 20;
+        }
+        if (showTimers) {
+            String timerText = "Jobs: " + ClientZainCache.activeJobsSummary;
+            boolean hasReady = timerText.contains("ready");
+            int chipW = Math.min(260, Math.max(120, mc.font.width(timerText) + 16));
+            g.fill(x, y, x + chipW, y + 16, 0xCC0F172A);
+            g.fill(x, y, x + 3, y + 16, hasReady ? 0xFF34D399 : 0xFFF59E0B);
+            g.drawString(mc.font, timerText, x + 8, y + 4, hasReady ? 0xFFA7F3D0 : 0xFFFDE68A, false);
+            y += 20;
+        }
+        if (showArea) {
+            if (ClientZainCache.hasAreaPos1 || ClientZainCache.hasAreaPos2) {
+                String selText;
+                if (ClientZainCache.hasAreaPos1 && ClientZainCache.hasAreaPos2) {
+                    var p1 = ClientZainCache.areaPos1;
+                    var p2 = ClientZainCache.areaPos2;
+                    int w = Math.abs(p1.getX() - p2.getX()) + 1;
+                    int h = Math.abs(p1.getY() - p2.getY()) + 1;
+                    int l = Math.abs(p1.getZ() - p2.getZ()) + 1;
+                    long vol = (long) w * (long) h * (long) l;
+                    String prefix = !ClientZainCache.activeAreaPresetName.isBlank()
+                        ? (ClientZainCache.activeAreaPresetName + (ClientZainCache.activeAreaPresetProtected ? " [PROT]" : "") + ": ")
+                        : "Wand: ";
+                    selText = String.format("%s%dx%dx%d (%d) | (%d,%d,%d)->(%d,%d,%d)",
+                        prefix, w, h, l, vol, p1.getX(), p1.getY(), p1.getZ(), p2.getX(), p2.getY(), p2.getZ());
+                } else if (ClientZainCache.hasAreaPos1) {
+                    var p1 = ClientZainCache.areaPos1;
+                    selText = String.format("Wand P1: (%d,%d,%d) | Right-click P2", p1.getX(), p1.getY(), p1.getZ());
+                } else {
+                    var p2 = ClientZainCache.areaPos2;
+                    selText = String.format("Wand P2: (%d,%d,%d) | Left-click P1", p2.getX(), p2.getY(), p2.getZ());
+                }
+                int chipW = Math.min(340, Math.max(140, mc.font.width(selText) + 16));
+                int accent = ClientZainCache.activeAreaPresetProtected ? 0xFFEF4444 : 0xFF38BDF8;
+                g.fill(x, y, x + chipW, y + 16, 0xCC0F172A);
+                g.fill(x, y, x + 3, y + 16, accent);
+                g.drawString(mc.font, selText, x + 8, y + 4, 0xFFE0F2FE, false);
+                y += 19;
+            }
+            if (showHighlight) {
+                long secs = Math.max(1L, (ClientZainCache.areaHighlightExpiresAtMs - System.currentTimeMillis() + 999L) / 1000L);
+                String hlText = "Highlight: " + ClientZainCache.areaHighlightName
+                    + " [" + shortDim(ClientZainCache.areaHighlightDim) + "]"
+                    + (ClientZainCache.areaHighlightProtected ? " [PROT]" : "")
+                    + " (" + secs + "s)";
+                int chipW = Math.min(280, Math.max(140, mc.font.width(hlText) + 16));
+                int hAccent = ClientZainCache.areaHighlightProtected ? 0xFFEF4444 : 0xFFFBBF24;
+                g.fill(x, y, x + chipW, y + 16, 0xCC0F172A);
+                g.fill(x, y, x + 3, y + 16, hAccent);
+                g.drawString(mc.font, hlText, x + 8, y + 4, 0xFFFEF3C7, false);
+                y += 19;
+            }
+            if (ClientZainCache.hasAreaTask) {
+                int accent = ClientZainCache.areaHasProtectedOverlap ? 0xFFEF4444
+                    : "ACTIVE".equals(ClientZainCache.areaTaskStatus) ? 0xFF34D399
+                    : "PAUSED".equals(ClientZainCache.areaTaskStatus) ? 0xFFA78BFA
+                    : 0xFFF59E0B;
+                String extraBadges = "";
+                if (ClientZainCache.areaQueueCount > 0) extraBadges += " | Q:" + ClientZainCache.areaQueueCount;
+                if (ClientZainCache.areaUndoCount > 0) extraBadges += " | U:" + ClientZainCache.areaUndoCount;
+                String line1 = ClientZainCache.areaTaskName + " [" + ClientZainCache.areaTaskStatus + "] "
+                    + ClientZainCache.areaDoneOps + "/" + ClientZainCache.areaTotalOps + extraBadges;
+                String line2 = !ClientZainCache.areaMissingSummary.isBlank()
+                    ? ClientZainCache.areaMissingSummary
+                    : ClientZainCache.areaRequiresConfirm
+                        ? "Rm:" + ClientZainCache.areaToRemove + " Pl:" + ClientZainCache.areaToPlace + " | confirm / cancel"
+                        : "Rm:" + ClientZainCache.areaToRemove + " Pl:" + ClientZainCache.areaToPlace
+                            + (ClientZainCache.areaHasProtectedOverlap ? " | PROTECTED!" : "");
+                int chipW = Math.min(310, Math.max(150, Math.max(mc.font.width(line1), mc.font.width(line2)) + 16));
+                g.fill(x, y, x + chipW, y + 29, 0xCC0F172A);
+                g.fill(x, y, x + 3, y + 29, accent);
+                g.drawString(mc.font, line1, x + 8, y + 3, 0xFFF8FAFC, false);
+                g.drawString(mc.font, line2, x + 8, y + 13, 0xFFCBD5E1, false);
+                // Thin progress bar along bottom edge
+                int barW = chipW - 10;
+                float pct = ClientZainCache.areaTotalOps > 0
+                    ? Mth.clamp((float) ClientZainCache.areaDoneOps / (float) ClientZainCache.areaTotalOps, 0.0F, 1.0F)
+                    : 0.0F;
+                g.fill(x + 6, y + 24, x + 6 + barW, y + 26, 0x55FFFFFF);
+                g.fill(x + 6, y + 24, x + 6 + Math.round(barW * pct), y + 26, accent);
+            } else if (ClientZainCache.areaQueueCount > 0 || ClientZainCache.areaUndoCount > 0) {
+                String badge = "Wand: "
+                    + (ClientZainCache.areaQueueCount > 0 ? "Q:" + ClientZainCache.areaQueueCount + " " : "")
+                    + (ClientZainCache.areaUndoCount > 0 ? "Undo:" + ClientZainCache.areaUndoCount + " " : "")
+                    + "(B)";
+                int bw = Math.max(110, mc.font.width(badge) + 16);
+                g.fill(x, y, x + bw, y + 16, 0xCC0F172A);
+                g.fill(x, y, x + 3, y + 16, 0xFF38BDF8);
+                g.drawString(mc.font, badge, x + 8, y + 4, 0xFFBAE6FD, false);
+            }
         }
     }
 
@@ -109,9 +210,10 @@ public final class ZainHudOverlay implements IGuiOverlay {
             g.fill(left + 1, barCenterY, left + barW - 1, barCenterY + 1, 0x44FFFFFF);
         }
 
-        // 1. Owner death waypoint dot (red) + left-side compact distance tag
+        // 1. Owner death waypoint dot (red) + left-side compact distance tag (avoids offhand slot!)
         if (ClientZainCache.hasOwnerDeathPos) {
             boolean sameDim = playerDim.equals(ClientZainCache.ownerDeathDimension);
+            int leftMargin = mc.player.getOffhandItem().isEmpty() ? 8 : 34;
             if (sameDim) {
                 double dx = ClientZainCache.ownerDeathX + 0.5 - px;
                 double dy = ClientZainCache.ownerDeathY - py;
@@ -120,7 +222,7 @@ public final class ZainHudOverlay implements IGuiOverlay {
                 drawLocatorDot(g, dx, dy, dz, fwdX, fwdZ, rightX, rightZ, centerX, left, barW, barCenterY, 0xFFFF5555, 0xFFFFD6D6, true);
                 String tag = "X " + dist + "m";
                 int tagW = mc.font.width(tag);
-                int tx = left - tagW - 8;
+                int tx = left - tagW - leftMargin;
                 int ty = barCenterY - 4;
                 g.fill(tx - 3, ty - 1, tx + tagW + 3, ty + 9, 0xAA1F0D0D);
                 g.fill(tx - 3, ty - 1, tx - 1, ty + 9, 0xFFFF5555);
@@ -128,7 +230,7 @@ public final class ZainHudOverlay implements IGuiOverlay {
             } else {
                 String tag = "X " + shortDim(ClientZainCache.ownerDeathDimension);
                 int tagW = mc.font.width(tag);
-                int tx = left - tagW - 8;
+                int tx = left - tagW - leftMargin;
                 int ty = barCenterY - 4;
                 g.fill(tx - 3, ty - 1, tx + tagW + 3, ty + 9, 0xAA1F0D0D);
                 g.fill(tx - 3, ty - 1, tx - 1, ty + 9, 0xFFC084FC);

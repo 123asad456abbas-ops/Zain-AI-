@@ -40,7 +40,7 @@ public class ZainDailyRoutineGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        return zain.isAutonomous();
+        return zain.isAutonomous() && com.zainai.config.ZainConfig.COMMON.enableDailyRoutine.get();
     }
 
     @Override
@@ -171,9 +171,32 @@ public class ZainDailyRoutineGoal extends Goal {
             }
         }
 
-        // 6. Cozy campfire rest when safe & idle at night/evening or low energy
+        // 6. Safe real bed-sleeping at night when unoccupied bed is nearby and no hostiles threaten
+        if (zain.isSleeping() && (isDay || snap.nearbyHostiles() > 0 || ownerCmdActive)) {
+            zain.stopSleeping();
+            data.adjustEnergy(25);
+        }
         boolean calmState = zain.getZainState() == ZainState.FOLLOW || zain.getZainState() == ZainState.STAY;
-        if (calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive()
+        if (!zain.isSleeping() && calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive()
+            && !ownerCmdActive && phase == ZainLifeManager.DayPhase.NIGHT
+            && sl.dimension().equals(net.minecraft.world.level.Level.OVERWORLD)) {
+            BlockPos freeBed = findNearbyUnoccupiedBed(sl, zain.blockPosition(), 10);
+            if (freeBed != null) {
+                if (zain.blockPosition().distSqr(freeBed) > 4.0) {
+                    zain.getNavigation().moveTo(freeBed.getX() + 0.5, freeBed.getY(), freeBed.getZ() + 0.5, 1.0D);
+                    zain.setCurrentTask("Walking to bed for the night");
+                } else {
+                    zain.getNavigation().stop();
+                    zain.startSleeping(freeBed);
+                    zain.setCurrentTask("Sleeping safely until morning");
+                    data.adjustEnergy(15);
+                    return;
+                }
+            }
+        }
+
+        // 6B. Cozy campfire rest when safe & idle at night/evening or low energy
+        if (!zain.isSleeping() && calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive()
             && (phase == ZainLifeManager.DayPhase.NIGHT || phase == ZainLifeManager.DayPhase.EVENING || data.getEnergy() < 55)) {
             BlockPos fire = ZainLifeManager.findNearbyCampfire(sl, zain.blockPosition(), 9);
             if (fire != null) {
@@ -186,7 +209,7 @@ public class ZainDailyRoutineGoal extends Goal {
                         zain.triggerEmote(ZainEmote.SIT_REST, 100);
                     }
                     data.adjustEnergy(8);
-                    if (zain.getHealth() < zain.getMaxHealth()) zain.heal(1.0f);
+                    if (zain.getHealth() < zain.getMaxHealth() && zain.getFoodLevel() >= 10) zain.heal(1.0f);
                     sl.sendParticles(ParticleTypes.HEART, zain.getX(), zain.getY() + 1.25, zain.getZ(), 1, 0.2, 0.2, 0.2, 0.01);
                     if (owner != null && System.currentTimeMillis() - data.getLastCampfireRestMs() > 240_000L
                         && canSpeakSpontaneous(data, 60_000L)) {
@@ -214,10 +237,9 @@ public class ZainDailyRoutineGoal extends Goal {
 
         // 8. Occasional real-item friendship gift (at most once per Minecraft day, never free items)
         if (owner != null && data.getFriendship() >= 180 && data.getLastGiftDay() < currentDay && zain.distanceTo(owner) < 6.0f) {
-            if (zain.getRandom().nextInt(6) == 0) {
+            if (zain.getRandom().nextInt(6) == 0 && zain.dropGiftForOwner(owner, "Ye lo dost, tumhare liye chota sa gift!")) {
                 data.setLastGiftDay(currentDay);
                 data.addMemory(MemoryEntry.Category.ADVENTURE, "Shared a gift with " + owner.getGameProfile().getName());
-                zain.dropGiftForOwner(owner, "Ye lo dost, tumhare liye chota sa gift!");
             }
         }
 
@@ -232,6 +254,30 @@ public class ZainDailyRoutineGoal extends Goal {
 
     private boolean canSpeakSpontaneous(ZainSavedData data, long cooldownMs) {
         return System.currentTimeMillis() - data.getLastSpontaneousChatMs() >= cooldownMs;
+    }
+
+    private BlockPos findNearbyUnoccupiedBed(ServerLevel sl, BlockPos center, int radius) {
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dy = -2; dy <= 3; dy++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (!sl.hasChunkAt(p)) continue;
+                    net.minecraft.world.level.block.state.BlockState st = sl.getBlockState(p);
+                    if (st.getBlock() instanceof net.minecraft.world.level.block.BedBlock
+                        && st.getValue(net.minecraft.world.level.block.BedBlock.PART) == net.minecraft.world.level.block.state.properties.BedPart.HEAD
+                        && !st.getValue(net.minecraft.world.level.block.BedBlock.OCCUPIED)) {
+                        double d = center.distSqr(p);
+                        if (d < bestDistSq) {
+                            bestDistSq = d;
+                            best = p.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        return best;
     }
 
     private void markSpontaneousSpoken(ZainSavedData data) {

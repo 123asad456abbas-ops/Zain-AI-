@@ -37,7 +37,14 @@ public final class C2SZainCommandPacket {
         GO_HOME,
         FETCH_FROM_CHEST,
         DEPOSIT_TO_CHEST,
-        EQUIP_GEAR
+        EQUIP_GEAR,
+        SET_INDEPENDENT,
+        SET_CHAT_VERBOSITY,
+        SET_PROGRESSION_MODE,
+        SET_GEAR_MODE,
+        SET_PRESET,
+        SHOW_ORE_GUIDE,
+        ENCHANT_GEAR
     }
 
     private final Action action;
@@ -61,7 +68,7 @@ public final class C2SZainCommandPacket {
         NetworkEvent.Context ctx = ctxSupplier.get();
         ctx.enqueueWork(() -> {
             ServerPlayer player = ctx.getSender();
-            if (player == null) return;
+            if (player == null || msg.action == null) return;
             ZainSavedData data = ZainSavedData.get(player.serverLevel());
             ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
             if (zain == null) {
@@ -79,7 +86,10 @@ public final class C2SZainCommandPacket {
             }
 
             if (msg.action != Action.SET_MOOD && msg.action != Action.PLAY_EMOTE
-                && msg.action != Action.REMEMBER_FACT && msg.action != Action.TOGGLE_AUTONOMOUS) {
+                && msg.action != Action.REMEMBER_FACT && msg.action != Action.TOGGLE_AUTONOMOUS
+                && msg.action != Action.SET_CHAT_VERBOSITY && msg.action != Action.SET_PROGRESSION_MODE
+                && msg.action != Action.SET_GEAR_MODE && msg.action != Action.SET_PRESET
+                && msg.action != Action.SHOW_ORE_GUIDE && msg.action != Action.SET_INDEPENDENT) {
                 zain.markOwnerCommandActive(1200L);
             }
 
@@ -198,6 +208,56 @@ public final class C2SZainCommandPacket {
                 }
                 case DEPOSIT_TO_CHEST -> zain.requestDepositSurplus(player);
                 case EQUIP_GEAR -> zain.requestEquipAndRetrieveTools(player);
+                case SET_INDEPENDENT -> {
+                    String arg = msg.parameter.trim().toLowerCase();
+                    boolean turnOn = "toggle".equals(arg) || arg.isBlank()
+                        ? !data.isIndependentMode()
+                        : ("true".equals(arg) || "on".equals(arg) || "1".equals(arg));
+                    if (turnOn) {
+                        com.zainai.entity.ai.ZainIndependentPlanner.startIndependentMode(zain, player.serverLevel(), data, player);
+                    } else {
+                        com.zainai.entity.ai.ZainIndependentPlanner.stopIndependentMode(zain, player.serverLevel(), data, true);
+                        zain.sendLocalizedToOwner(
+                            "Independent Mode OFF — wapas tumhare saath follow kar raha hoon!",
+                            "Independent Mode OFF — back to following you!",
+                            "انڈیپینڈنٹ موڈ آف — واپس آپ کے ساتھ ہوں!",
+                            ZainMood.CHEERFUL
+                        );
+                    }
+                }
+                case SET_CHAT_VERBOSITY -> {
+                    data.setChatVerbosity(msg.parameter);
+                    player.displayClientMessage(net.minecraft.network.chat.Component.literal(
+                        "§e[Zain] §fChat verbosity: §a" + data.getChatVerbosity()), false);
+                }
+                case SET_PROGRESSION_MODE -> {
+                    data.setProgressionMode(msg.parameter);
+                    player.displayClientMessage(net.minecraft.network.chat.Component.literal(
+                        "§e[Zain] §fProgression mode: §a" + data.getProgressionMode()), false);
+                }
+                case SET_GEAR_MODE -> {
+                    data.setGearShareMode(msg.parameter);
+                    player.displayClientMessage(net.minecraft.network.chat.Component.literal(
+                        "§e[Zain] §fGear mode: §a" + data.getGearShareMode()), false);
+                }
+                case SET_PRESET -> {
+                    data.setPlaystylePreset(msg.parameter);
+                    if ("fighter".equals(data.getPlaystylePreset())) {
+                        zain.setProtectMode(true);
+                    }
+                    player.displayClientMessage(net.minecraft.network.chat.Component.literal(
+                        "§e[Zain] §fPlaystyle preset: §a" + data.getPlaystylePreset()), false);
+                }
+                case SHOW_ORE_GUIDE -> {
+                    String guide = com.zainai.entity.ai.ZainMiningPlanner.getAllOreDepthsGuide();
+                    player.displayClientMessage(net.minecraft.network.chat.Component.literal(
+                        "§b[Zain Ores 1.20.1] §f" + guide), false);
+                }
+                case ENCHANT_GEAR -> {
+                    zain.requestEnchantAndRepair();
+                    player.displayClientMessage(net.minecraft.network.chat.Component.literal(
+                        "§d[Zain] §fChecking enchanting table, bookshelves & anvil for gear upgrades!"), false);
+                }
             }
             zain.syncSnapshotToOwner();
         });

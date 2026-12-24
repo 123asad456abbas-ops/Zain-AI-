@@ -1,9 +1,13 @@
 package com.zainai.entity.ai;
 
+import com.zainai.config.ZainConfig;
 import com.zainai.data.SkillType;
+import com.zainai.data.ZainSavedData;
 import com.zainai.entity.ZainEntity;
 import com.zainai.entity.ZainMood;
 import com.zainai.entity.ZainState;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
@@ -12,6 +16,7 @@ import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.boss.wither.WitherBoss;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.EnderMan;
 import net.minecraft.world.entity.monster.RangedAttackMob;
@@ -19,35 +24,40 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.AbstractArrow;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.item.BowItem;
+import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.ShieldItem;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
-import net.minecraft.core.BlockPos;
-import net.minecraft.world.entity.item.ItemEntity;
-import net.minecraft.world.phys.AABB;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 
 /**
- * Advanced Combat Goal:
- * - Prioritizes threats hurting the player or priming creepers.
- * - Uses swords/axes in melee, bows at range, and shields defensively.
- * - Dodges priming creepers and strafes around ranged skeletons.
- * - Retreats and raises shield when health drops below 30%.
- * - Safely collects dropped post-combat loot once the immediate threat is down.
+ * Advanced Human-Like PvP & Survival Combat Goal:
+ * Observe -> Analyze opponent -> Evaluate risk/benefit -> Select gear ->
+ * Execute W-tap/S-tap/strafe/crit-jump/projectile-dodge/ranged/shield-break ->
+ * Verify real hit/crit/shield-break -> Record outcome in persistent CombatExperienceMemory.
+ *
+ * Uses strictly legitimate Minecraft 1.20.1 mechanics — zero fake crits or artificial damage buffs.
  */
 public class ZainCombatGoal extends Goal {
     private final ZainEntity zain;
+    private final OpponentBehaviorAnalyzer analyzer = new OpponentBehaviorAnalyzer();
+    private final ZainPvpTactics tactics = new ZainPvpTactics();
+
     private LivingEntity target;
+    private OpponentBehaviorAnalyzer.Profile targetProfile;
     private BlockPos lootPickupPos;
     private int lootWaitTicks = 0;
-    private int attackCooldown = 0;
     private int bowCooldown = 0;
     private int shieldHoldTicks = 0;
-    private int strafeDir = 1;
+    private int analyzeTicker = 0;
+    private int weaponSwapCooldown = 0;
+    private int healCooldown = 0;
+    private int retreatLogCooldown = 0;
 
     public ZainCombatGoal(ZainEntity zain) {
         this.zain = zain;
@@ -81,9 +91,12 @@ public class ZainCombatGoal extends Goal {
 
     @Override
     public void start() {
+        tactics.reset();
+        analyzeTicker = 0;
+        weaponSwapCooldown = 0;
         zain.setTarget(target);
         zain.setMood(ZainMood.FOCUSED);
-        ZainInventoryManager.equipBestOffhandShield(zain);
+        equipBestOffhandForHealth();
         ZainInventoryManager.equipBestCombatWeapon(zain, target);
         zain.setCurrentTask("Defending against " + target.getType().getDescription().getString());
     }
@@ -91,7 +104,10 @@ public class ZainCombatGoal extends Goal {
     @Override
     public void stop() {
         zain.stopUsingItem();
+        zain.setSprinting(false);
+        tactics.reset();
         target = null;
+        targetProfile = null;
         lootPickupPos = null;
         lootWaitTicks = 0;
         zain.setTarget(null);
@@ -108,7 +124,7 @@ public class ZainCombatGoal extends Goal {
                     it -> it.isAlive() && it.getPersistentData().getLong("ZainDroppedUntilTick") <= nowTick
                 );
                 if (!drops.isEmpty()) {
-                    zain.getNavigation().moveTo(drops.get(0), 1.18D);
+                    zain.getNavigation().moveTo(drops.get(0), 1.28D);
                     zain.setCurrentTask("Picking up combat drops");
                     return;
                 }
@@ -118,40 +134,96 @@ public class ZainCombatGoal extends Goal {
             return;
         }
         if (target == null || !target.isAlive()) return;
-        if (attackCooldown > 0) attackCooldown--;
-        if (bowCooldown > 0) bowCooldown--;
+        if (!(zain.level() instanceof ServerLevel sl)) return;
 
-        zain.getLookControl().setLookAt(target, 30.0F, 30.0F);
+        long nowTick = sl.getGameTime();
+        ZainSavedData data = ZainSavedData.get(sl);
+        CombatExperienceMemory mem = data.getCombatExperience();
+        String oppKey = MinecraftGameKnowledge.getOpponentCategoryKey(target);
+
+        tactics.tickTimers();
+        if (bowCooldown > 0) bowCooldown--;
+        if (weaponSwapCooldown > 0) weaponSwapCooldown--;
+        if (healCooldown > 0) healCooldown--;
+        if (retreatLogCooldown > 0) retreatLogCooldown--;
+
+        // 1. Observe opponent behavior on configurable cadence
+        if (ZainConfig.COMMON.enableOpponentAdaptation.get() && --analyzeTicker <= 0) {
+            analyzeTicker = Math.max(1, ZainConfig.COMMON.pvpDecisionIntervalTicks.get());
+            targetProfile = analyzer.observe(zain, target, nowTick);
+        }
+
+        zain.getLookControl().setLookAt(target, 35.0F, 35.0F);
         double dist = zain.distanceTo(target);
 
-        // 1. Tactical retreat & shield when low HP or priming creeper/warden close
-        if (ThreatEvaluator.isTooDangerousAlone(target, zain)) {
-            Vec3 away = zain.position().subtract(target.position()).normalize();
-            zain.getNavigation().moveTo(zain.getX() + away.x * 7.0, zain.getY(), zain.getZ() + away.z * 7.0, 1.32D);
-            raiseShieldIfAvailable();
+        // Keep offhand smart (Totem at critically low HP, otherwise Shield)
+        equipBestOffhandForHealth();
+
+        // 2. Risk/Benefit Fight-or-Flight + Emergency Healing
+        boolean tooDangerous = ThreatEvaluator.isTooDangerousAlone(target, zain)
+            || (zain.getHealth() < zain.getMaxHealth() * 0.25f && MinecraftGameKnowledge.estimateOpponentThreatRatio(zain, target) > 0.45D);
+        if (tooDangerous) {
+            Vec3 away = safeHorizontal(zain.position().subtract(target.position()));
+            if (!MinecraftGameKnowledge.isDirectionSafe(sl, zain.blockPosition(), away, 2.0D)) {
+                // Turn perpendicular if backing up leads into lava/cliff
+                away = new Vec3(-away.z, 0.0D, away.x);
+            }
+            zain.setSprinting(true);
+            zain.getNavigation().moveTo(zain.getX() + away.x * 7.5D, zain.getY(), zain.getZ() + away.z * 7.5D, 1.34D);
+            raiseShieldIfEffective();
+            tryEmergencyHealInCombat(sl);
             zain.setMood(ZainMood.CAUTIOUS);
-            zain.setCurrentTask("Backing off from " + target.getType().getDescription().getString());
+            zain.setCurrentTask("Tactical retreat from " + target.getType().getDescription().getString());
+            if (retreatLogCooldown <= 0) {
+                retreatLogCooldown = 160;
+                mem.recordTechnique(oppKey, "retreat", true, false, nowTick);
+            }
             return;
         }
 
-        // 2. Deflect ranged skeleton shots briefly with shield
-        if (target instanceof RangedAttackMob && shieldHoldTicks <= 0 && dist > 4.5 && dist < 15.0 && zain.getRandom().nextInt(35) == 0) {
-            shieldHoldTicks = 18;
+        // 3. Reactive Projectile Dodge (visible incoming arrows/tridents/fireballs)
+        if (ZainConfig.COMMON.enableAdvancedPvpMechanics.get() && tactics.tryPrepareProjectileDodge(zain)) {
+            if (dist > 3.5D) {
+                raiseShieldIfEffective();
+            }
+        }
+
+        // 4. Shield defense against aiming shooters / incoming attacks
+        boolean shooterAiming = target instanceof RangedAttackMob
+            && dist > 3.5D && dist < 18.0D
+            && (target.isUsingItem() || zain.getRandom().nextInt(18) == 0);
+        boolean enemyRaisingBow = (target.getMainHandItem().getItem() instanceof BowItem
+            || target.getMainHandItem().getItem() instanceof CrossbowItem)
+            && target.isUsingItem() && dist > 3.2D;
+        if ((shooterAiming || enemyRaisingBow) && shieldHoldTicks <= 0
+            && MinecraftGameKnowledge.isShieldEffectiveAgainst(zain, target)) {
+            shieldHoldTicks = 20;
         }
         if (shieldHoldTicks > 0) {
             shieldHoldTicks--;
-            raiseShieldIfAvailable();
-        } else {
+            raiseShieldIfEffective();
+        } else if (zain.isUsingItem() && zain.getUseItem().getItem() instanceof ShieldItem) {
             zain.stopUsingItem();
         }
 
-        // 3. Bow combat (also prioritizes End Crystals during Ender Dragon fight; skips Endermen since they dodge arrows!)
+        // 5. Creeper swell dodge
+        if (target instanceof Creeper creeper && (creeper.getSwellDir() > 0 || creeper.isIgnited())) {
+            Vec3 away = safeHorizontal(zain.position().subtract(target.position()));
+            zain.setSprinting(true);
+            zain.getNavigation().moveTo(zain.getX() + away.x * 6.5D, zain.getY(), zain.getZ() + away.z * 6.5D, 1.38D);
+            raiseShieldIfEffective();
+            zain.setCurrentTask("Dodging priming Creeper!");
+            return;
+        }
+
+        // 6. Ranged combat (End Crystals during Ender Dragon fight, Bow / Crossbow at range; skip Endermen!)
         boolean hasBow = ZainInventoryManager.hasUsableBow(zain);
+        boolean hasCrossbow = ZainInventoryManager.hasUsableCrossbow(zain);
         boolean hasArrow = ZainInventoryManager.countItem(zain.getBackpack(), Items.ARROW) > 0;
         if (target instanceof EnderDragon && hasBow && hasArrow && bowCooldown <= 0) {
-            List<EndCrystal> crystals = zain.level().getEntitiesOfClass(
+            List<EndCrystal> crystals = sl.getEntitiesOfClass(
                 EndCrystal.class,
-                zain.getBoundingBox().inflate(56.0),
+                zain.getBoundingBox().inflate(56.0D),
                 c -> c.isAlive() && zain.hasLineOfSight(c)
             );
             if (!crystals.isEmpty()) {
@@ -159,75 +231,169 @@ public class ZainCombatGoal extends Goal {
                 EndCrystal crystal = crystals.get(0);
                 ZainInventoryManager.equipBowIfAvailable(zain);
                 zain.getLookControl().setLookAt(crystal, 35.0F, 35.0F);
-                fireArrowAtEntity(crystal);
+                fireProjectileAtEntity(crystal, false);
                 bowCooldown = 34;
                 zain.setCurrentTask("Destroying End Crystal!");
                 return;
             }
         }
         boolean targetDodgesArrows = target instanceof EnderMan;
-        double bowMaxRange = (target instanceof EnderDragon || target instanceof WitherBoss) ? 48.0 : 18.0;
-        if (!targetDodgesArrows && hasBow && hasArrow && dist >= 7.5 && dist <= bowMaxRange && zain.hasLineOfSight(target)) {
-            ZainInventoryManager.equipBowIfAvailable(zain);
-            zain.getMoveControl().strafe(0.0F, 0.35F * strafeDir);
-            if (zain.tickCount % 40 == 0) strafeDir = -strafeDir;
+        double rangedMax = (target instanceof EnderDragon || target instanceof WitherBoss) ? 48.0D : 20.0D;
+        boolean preferRanged = (dist >= 7.5D && dist <= rangedMax)
+            || (targetProfile != null && targetProfile.archetype == OpponentBehaviorAnalyzer.Archetype.RANGED_KITER && dist >= 5.8D);
+        if (!targetDodgesArrows && (hasBow || hasCrossbow) && hasArrow && preferRanged && zain.hasLineOfSight(target)) {
+            if (weaponSwapCooldown <= 0) {
+                boolean switched = hasBow ? ZainInventoryManager.equipBowIfAvailable(zain)
+                    : ZainInventoryManager.equipCrossbowIfAvailable(zain);
+                if (switched) weaponSwapCooldown = 8;
+            }
+            zain.getNavigation().stop();
+            zain.getMoveControl().strafe(dist > 14.0D ? 0.35F : -0.10F, 0.42F * (zain.tickCount % 60 < 30 ? 1 : -1));
             if (bowCooldown <= 0) {
-                fireArrowAt(target);
-                bowCooldown = 36;
+                boolean isCross = zain.getMainHandItem().getItem() instanceof CrossbowItem;
+                fireProjectileAtEntity(target, isCross);
+                mem.recordTechnique(oppKey, isCross ? "crossbow" : "bow", true, false, nowTick);
+                bowCooldown = isCross ? 30 : 34;
             }
             return;
         }
 
-        // 4. Creeper hit-and-run dodge
-        if (target instanceof Creeper creeper && creeper.getSwellDir() > 0) {
-            Vec3 away = zain.position().subtract(target.position()).normalize();
-            zain.getNavigation().moveTo(zain.getX() + away.x * 6.0, zain.getY(), zain.getZ() + away.z * 6.0, 1.35D);
-            raiseShieldIfAvailable();
-            return;
+        // 7. Tactical weapon switching (avoid unnecessary swap spam)
+        if (weaponSwapCooldown <= 0) {
+            boolean wantMace = MinecraftGameKnowledge.isMaceSupportedInRuntime()
+                && !zain.onGround() && zain.fallDistance >= 1.8f
+                && ZainInventoryManager.findMaceSlot(zain.getBackpack()) >= 0;
+            boolean changed;
+            if (wantMace) {
+                changed = ZainInventoryManager.equipMaceIfAvailable(zain);
+            } else {
+                changed = ZainInventoryManager.equipBestCombatWeapon(zain, target);
+            }
+            if (changed) {
+                weaponSwapCooldown = target.isBlocking() ? 4 : 10;
+            }
         }
 
-        // 5. Melee engagement: Sword preferred normally, Axe vs shield-blocking target
-        ZainInventoryManager.equipBestCombatWeapon(zain, target);
+        // 8. Execute deterministic PvP movement & decide exact cooldown-accurate swing timing
+        ItemStack held = zain.getMainHandItem();
+        float attackStrength = zain.getCurrentAttackStrength();
+        boolean shouldSwing = tactics.executeMeleeMovementAndDecideSwing(
+            zain, target, dist, attackStrength, held, targetProfile, mem, oppKey
+        );
 
-        zain.getNavigation().moveTo(target, 1.22D);
-        if (dist <= 3.1 && attackCooldown <= 0) {
+        if (shouldSwing) {
+            // Stop holding shield right before swinging so hits register naturally
+            if (zain.isUsingItem() && zain.getUseItem().getItem() instanceof ShieldItem) {
+                zain.stopUsingItem();
+            }
+            String plannedTech = tactics.getLastTechnique();
+            boolean wasBlocking = target.isBlocking();
             zain.swing(InteractionHand.MAIN_HAND);
-            zain.doHurtTarget(target);
-            attackCooldown = 16;
-            if (!target.isAlive()) {
+            boolean hit = zain.doHurtTarget(target);
+            boolean wasCrit = zain.wasLastHitCritical();
+            boolean brokeShield = zain.didLastHitBreakShield();
+            boolean killed = !target.isAlive();
+
+            if (brokeShield) {
+                mem.recordTechnique(oppKey, "shield_break", true, false, nowTick);
+            } else if (wasBlocking && !hit) {
+                mem.recordTechnique(oppKey, "shield_break", false, false, nowTick);
+            }
+
+            mem.recordAttackOutcome(oppKey, wasCrit ? "crit_hit" : plannedTech, hit, wasCrit, killed, nowTick);
+
+            if (hit && !killed) {
+                tactics.onMeleeHitLanded(zain, target, dist, wasCrit, targetProfile, mem, oppKey);
+            }
+            if (killed) {
                 lootPickupPos = target.blockPosition().immutable();
-                lootWaitTicks = 45;
-                zain.awardSkillXp(SkillType.COMBAT, 14, "protected the player");
+                lootWaitTicks = 30;
+                zain.awardSkillXp(SkillType.COMBAT, wasCrit ? 18 : 14, wasCrit ? "critical combat finish" : "protected the player");
             }
         }
     }
 
-    private void raiseShieldIfAvailable() {
-        if (zain.getOffhandItem().getItem() instanceof ShieldItem) {
+    private void equipBestOffhandForHealth() {
+        if (zain.getHealth() < zain.getMaxHealth() * 0.30f) {
+            if (ZainInventoryManager.equipEmergencyTotemOffhand(zain)) return;
+        }
+        ZainInventoryManager.equipBestOffhandShield(zain);
+    }
+
+    private void raiseShieldIfEffective() {
+        if (MinecraftGameKnowledge.isShieldEffectiveAgainst(zain, target)) {
             zain.startUsingItem(InteractionHand.OFF_HAND);
         }
     }
 
-    private void fireArrowAt(LivingEntity target) {
-        fireArrowAtEntity(target);
+    private void tryEmergencyHealInCombat(ServerLevel sl) {
+        if (healCooldown > 0 || zain.getHealth() >= zain.getMaxHealth() * 0.55f) return;
+        var inv = zain.getBackpack();
+        int potSlot = ZainInventoryManager.findHealingPotionSlot(inv);
+        if (potSlot >= 0) {
+            ItemStack pot = inv.getItem(potSlot);
+            for (var eff : net.minecraft.world.item.alchemy.PotionUtils.getMobEffects(pot)) {
+                zain.addEffect(new net.minecraft.world.effect.MobEffectInstance(eff));
+            }
+            pot.shrink(1);
+            if (pot.isEmpty()) inv.setItem(potSlot, new ItemStack(Items.GLASS_BOTTLE));
+            inv.setChanged();
+            zain.playSound(SoundEvents.GENERIC_DRINK, 0.85f, 1.0f);
+            healCooldown = 60;
+            zain.setCurrentTask("Using healing potion!");
+            return;
+        }
+        int gappleSlot = ZainInventoryManager.findFoodSlot(inv, true);
+        if (gappleSlot >= 0) {
+            ItemStack food = inv.getItem(gappleSlot);
+            var props = food.getFoodProperties(zain);
+            if (props != null) {
+                zain.setFoodLevel(Math.min(20, zain.getFoodLevel() + props.getNutrition()));
+                zain.heal(Math.max(2.0f, props.getNutrition() * 0.7f));
+                if (food.is(Items.GOLDEN_APPLE) || food.is(Items.ENCHANTED_GOLDEN_APPLE)) {
+                    zain.addEffect(new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.REGENERATION, 100, 1));
+                    zain.addEffect(new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.ABSORPTION, 2400, 0));
+                }
+                food.shrink(1);
+                if (food.isEmpty()) inv.setItem(gappleSlot, ItemStack.EMPTY);
+                inv.setChanged();
+                zain.playSound(SoundEvents.GENERIC_EAT, 0.85f, 1.0f);
+                healCooldown = 45;
+                zain.setCurrentTask("Eating to recover HP!");
+            }
+        }
     }
 
-    private void fireArrowAtEntity(Entity target) {
-        if (!ZainInventoryManager.consumeItem(zain.getBackpack(), Items.ARROW, 1)) return;
+    private void fireProjectileAtEntity(Entity target, boolean crossbow) {
         ItemStack held = zain.getMainHandItem();
-        boolean usingRealBow = held.getItem() instanceof BowItem;
-        ItemStack bow = usingRealBow ? held : new ItemStack(Items.BOW);
-        AbstractArrow arrow = ProjectileUtil.getMobArrow(zain, bow, 1.0F);
-        double dx = target.getX() - zain.getX();
-        double dy = (target.getY() + target.getBbHeight() * 0.45D) - arrow.getY();
-        double dz = target.getZ() - zain.getZ();
+        if (!(held.getItem() instanceof BowItem) && !(held.getItem() instanceof CrossbowItem)) return;
+        if (!ZainInventoryManager.consumeItem(zain.getBackpack(), Items.ARROW, 1)) return;
+        AbstractArrow arrow = ProjectileUtil.getMobArrow(zain, held, 1.0F);
+        double speed = crossbow ? 2.65D : 2.20D;
+        double horiz0 = Math.sqrt(
+            Math.pow(target.getX() - zain.getX(), 2) + Math.pow(target.getZ() - zain.getZ(), 2)
+        );
+        double flightTime = horiz0 / speed;
+        Vec3 vel = target.getDeltaMovement();
+        double predX = target.getX() + vel.x * flightTime * 0.65D;
+        double predY = (target.getY() + target.getBbHeight() * 0.52D) + vel.y * flightTime * 0.35D;
+        double predZ = target.getZ() + vel.z * flightTime * 0.65D;
+
+        double dx = predX - zain.getX();
+        double dy = predY - arrow.getY();
+        double dz = predZ - zain.getZ();
         double horiz = Math.sqrt(dx * dx + dz * dz);
-        arrow.shoot(dx, dy + horiz * 0.18D, dz, 1.8F, 4.5F);
-        zain.playSound(SoundEvents.ARROW_SHOOT, 0.9F, 1.0F / (zain.getRandom().nextFloat() * 0.4F + 0.8F));
+        arrow.shoot(dx, dy + horiz * (crossbow ? 0.14D : 0.19D), dz, (float) speed, crossbow ? 1.8F : 2.4F);
+        zain.playSound(crossbow ? SoundEvents.CROSSBOW_SHOOT : SoundEvents.ARROW_SHOOT, 0.9F, 1.0F / (zain.getRandom().nextFloat() * 0.4F + 0.8F));
         zain.level().addFreshEntity(arrow);
-        if (usingRealBow && !zain.level().isClientSide) {
+        if (!zain.level().isClientSide) {
             held.hurtAndBreak(1, zain, e -> e.broadcastBreakEvent(InteractionHand.MAIN_HAND));
         }
-        zain.awardSkillXp(SkillType.COMBAT, 6, "ranged bow shot");
+        zain.awardSkillXp(SkillType.COMBAT, 6, crossbow ? "crossbow shot" : "ranged bow shot");
+    }
+
+    private static Vec3 safeHorizontal(Vec3 raw) {
+        Vec3 h = new Vec3(raw.x, 0.0D, raw.z);
+        return h.lengthSqr() < 1e-5 ? new Vec3(1.0D, 0.0D, 0.0D) : h.normalize();
     }
 }

@@ -86,6 +86,15 @@ public final class ThreatEvaluator {
         if (mob instanceof Warden) return true;
         if (mob instanceof WitherBoss && zain.getHealth() < zain.getMaxHealth() * 0.45f) return true;
         if (mob instanceof Creeper c && (c.getSwellDir() > 0 || c.isIgnited()) && zain.distanceTo(c) < 5.0f) return true;
+        // Count nearby hostile mobs crowding Zain to make smarter outnumbered retreats
+        int crowdingHostiles = zain.level().getEntitiesOfClass(
+            LivingEntity.class,
+            zain.getBoundingBox().inflate(6.5D),
+            e -> e.isAlive() && e != zain && e instanceof Enemy
+        ).size();
+        if (crowdingHostiles >= 4 && zain.getHealth() < zain.getMaxHealth() * 0.50f) return true;
+        double threatRatio = MinecraftGameKnowledge.estimateOpponentThreatRatio(zain, mob);
+        if (threatRatio > 0.65D && zain.getHealth() < zain.getMaxHealth() * 0.42f) return true;
         return zain.getHealth() < zain.getMaxHealth() * 0.30f;
     }
 }

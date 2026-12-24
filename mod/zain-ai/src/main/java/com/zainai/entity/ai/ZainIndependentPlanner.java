@@ -28,6 +28,8 @@ import java.util.List;
 public final class ZainIndependentPlanner {
     private static final GeminiTextVisionClient PLAN_CLIENT = new GeminiTextVisionClient();
     private static final long AI_PLAN_COOLDOWN_MS = 5L * 60L * 1000L; // max once every 5 minutes
+    private static final long CRAFT_RETRY_COOLDOWN_MS = 30_000L;
+    private static final java.util.Map<String, Long> CRAFT_RETRY_AFTER_MS = new java.util.concurrent.ConcurrentHashMap<>();
 
     public enum ActionKind {
         CRAFT,
@@ -78,23 +80,30 @@ public final class ZainIndependentPlanner {
         boolean hasHome = data.hasHome(dimId);
         boolean inNether = sl.dimension().equals(Level.NETHER);
 
+        // Chest-first multi-chest audit (cached via dirty flag + cooldown so main thread stays fast)
+        ZainEconomyManager.auditAllBaseStorage(zain, sl, false);
+        List<ZainEconomyManager.ResourceNeed> stockNeeds = ZainEconomyManager.buildPrioritizedResourceNeeds(zain, sl);
+
         // 1. Backpack near full -> store & organize surplus first
         if (filledSlots >= 22) {
             steps.add(new PlanStep("Store surplus items in base chests", ActionKind.STORE, "deposit", 1, "store:surplus"));
         }
 
-        // 2. Replace missing or low-durability tools immediately
+        // 2. Replace missing or low-durability tools immediately (guard against failed craft loops)
+        int needWoodForTool = hasNearbyCraftingTable(sl, zain.blockPosition(), 16) ? 5 : 9;
         if (ZainResourcePlanner.isMissingOrDamagedTool(zain, "pickaxe", lowDur)) {
-            if (woodVal >= 6) {
+            if (woodVal >= needWoodForTool && !isCraftBlocked(data, "craft:pickaxe")) {
                 steps.add(new PlanStep("Craft replacement pickaxe", ActionKind.CRAFT, "pickaxe", 1, "craft:pickaxe"));
-            } else {
+            } else if (!isBlocked(data, "mine:wood", zain.blockPosition(), gameTime)) {
                 steps.add(new PlanStep("Gather 8x wood for tools", ActionKind.MINE, "wood", 8, "mine:wood"));
             }
         }
-        if (ZainResourcePlanner.isMissingOrDamagedTool(zain, "sword", lowDur) && woodVal >= 4) {
+        if (ZainResourcePlanner.isMissingOrDamagedTool(zain, "sword", lowDur)
+            && woodVal >= (needWoodForTool - 1) && !isCraftBlocked(data, "craft:sword")) {
             steps.add(new PlanStep("Craft weapon for defense", ActionKind.CRAFT, "sword", 1, "craft:sword"));
         }
-        if (ZainResourcePlanner.isMissingOrDamagedTool(zain, "axe", lowDur) && woodVal >= 6) {
+        if (ZainResourcePlanner.isMissingOrDamagedTool(zain, "axe", lowDur)
+            && woodVal >= needWoodForTool && !isCraftBlocked(data, "craft:axe")) {
             steps.add(new PlanStep("Craft axe for faster woodcutting", ActionKind.CRAFT, "axe", 1, "craft:axe"));
         }
 
@@ -111,43 +120,128 @@ public final class ZainIndependentPlanner {
             steps.add(new PlanStep("Build quick survival night shelter", ActionKind.SHELTER, "night_shelter", 1, "build:night_shelter"));
         }
 
-        // 5. Batched essential crafting (torches, crafting table, furnace, chests, bed)
-        if (torches < minTorches && fuel > 0 && woodVal >= 4) {
+        // 5. Batched essential crafting (torches, furnace for smelting raw ores, tools, armor, shield, bread, bed)
+        if (torches < minTorches && fuel > 0 && woodVal >= 2 && !isCraftBlocked(data, "craft:torch")) {
             steps.add(new PlanStep("Craft torches for cave/base safety", ActionKind.CRAFT, "torch", 8, "craft:torch"));
         }
-        String upgrade = ZainResourcePlanner.pickNextCraftableUpgrade(zain);
-        if (upgrade != null && !upgrade.isBlank()) {
+        int rawOres = ZainResourcePlanner.countRawOres(inv);
+        if (rawOres > 0 && fuel > 0 && cobble >= 8
+            && !ZainResourcePlanner.hasFurnaceItem(inv)
+            && !hasNearbyFurnace(sl, zain.blockPosition(), 16)
+            && !isCraftBlocked(data, "craft:furnace")) {
+            steps.add(new PlanStep("Craft furnace to smelt raw ores", ActionKind.CRAFT, "furnace", 1, "craft:furnace"));
+        }
+        String upgrade = ZainResourcePlanner.pickNextCraftableUpgrade(zain, data.getGearShareMode());
+        if (upgrade != null && !upgrade.isBlank() && !isCraftBlocked(data, "craft:" + upgrade)) {
             steps.add(new PlanStep("Craft upgrade: " + upgrade.replace('_', ' '), ActionKind.CRAFT, upgrade, 1, "craft:" + upgrade));
         }
 
-        // 6. Batched legitimate resource gathering & progression mining
-        if (woodVal < minWood && !isBlocked(data, "mine:wood", zain.blockPosition(), gameTime)) {
-            int batch = Math.min(16, Math.max(6, (minWood - woodVal + 3) / 4));
-            steps.add(new PlanStep("Gather " + batch + "x wood", ActionKind.MINE, "wood", batch, "mine:wood"));
+        String progMode = data.getProgressionMode();
+        boolean allowEnchantAuto = "auto".equals(progMode) || "ask".equals(progMode);
+        boolean allowNetherAuto = "auto".equals(progMode);
+        if (allowEnchantAuto && !inNether
+            && ZainResourcePlanner.canCraftEnchantingTable(inv)
+            && !isCraftBlocked(data, "craft:enchanting_table")) {
+            steps.add(new PlanStep("Craft enchanting table", ActionKind.CRAFT, "enchanting_table", 1, "craft:enchanting_table"));
         }
-        if (cobble < minCobble && !isBlocked(data, "mine:stone", zain.blockPosition(), gameTime)) {
-            int batch = Math.min(20, Math.max(8, minCobble - cobble));
-            steps.add(new PlanStep("Mine " + batch + "x cobblestone", ActionKind.MINE, "stone", batch, "mine:stone"));
+        if (allowEnchantAuto && !inNether
+            && ZainInventoryManager.countItem(inv, Items.BOOK) >= 3
+            && woodVal >= 6
+            && hasNearbyEnchantingTableNeedsShelves(sl, zain.blockPosition())
+            && !isCraftBlocked(data, "craft:bookshelf")) {
+            steps.add(new PlanStep("Craft bookshelf for enchanting ring", ActionKind.CRAFT, "bookshelf", 1, "craft:bookshelf"));
         }
-        if ((fuel < 10 || (torches < minTorches && fuel < 2)) && !isBlocked(data, "mine:coal", zain.blockPosition(), gameTime)) {
-            steps.add(new PlanStep("Explore caves for 10x coal", ActionKind.MINE, "coal", 10, "mine:coal"));
+        if (allowEnchantAuto && !inNether
+            && ((ZainInventoryManager.countItem(inv, Items.IRON_BLOCK) >= 3 && iron >= 4) || iron >= 35)
+            && ZainInventoryManager.countItem(inv, Items.ANVIL) < 1
+            && !hasNearbyAnvil(sl, zain.blockPosition(), 16)
+            && !isCraftBlocked(data, "craft:anvil")) {
+            steps.add(new PlanStep("Craft anvil for gear repairs", ActionKind.CRAFT, "anvil", 1, "craft:anvil"));
         }
-        if (pickTier >= 2 && (iron < 16 || armorDef < 12) && !isBlocked(data, "mine:iron", zain.blockPosition(), gameTime)) {
-            steps.add(new PlanStep("Mine 12x iron for gear upgrades", ActionKind.MINE, "iron", 12, "mine:iron"));
+
+        // 6. Chest-first dynamic priority resource gathering (collect ONLY missing amount toward base target!)
+        // Priority order: HIGH (Wood, Iron, Diamond) -> MEDIUM (Food, Stone, Copper/Gold) -> LOW (Coal*, Redstone, Lapis)
+        // *Coal dynamically boosts to HIGH when smelting raw ores/food or running active furnace jobs.
+        for (ZainEconomyManager.ResourceNeed need : stockNeeds) {
+            if (need.missing() <= 0) continue; // Already sufficiently stocked across base chests + bag!
+            switch (need.key()) {
+                case "wood" -> {
+                    if (!isBlocked(data, "mine:wood", zain.blockPosition(), gameTime)) {
+                        int batch = Math.min(16, Math.max(4, need.missing()));
+                        steps.add(new PlanStep(
+                            "Gather " + batch + "x wood (base " + need.total() + "/" + need.target() + ")",
+                            ActionKind.MINE, "wood", batch, "mine:wood"));
+                    }
+                }
+                case "iron" -> {
+                    if (pickTier >= 2 && !isBlocked(data, "mine:iron", zain.blockPosition(), gameTime)) {
+                        int batch = Math.min(16, Math.max(4, need.missing()));
+                        steps.add(new PlanStep(
+                            "Deep mine " + batch + "x iron at Y=16 (base " + need.total() + "/" + need.target() + ")",
+                            ActionKind.MINE, "iron", batch, "mine:iron"));
+                    }
+                }
+                case "diamond" -> {
+                    // Do not endlessly search for diamonds without iron+ pickaxe
+                    if (!inNether && pickTier >= 3 && !isBlocked(data, "mine:diamond", zain.blockPosition(), gameTime)) {
+                        int batch = Math.min(6, Math.max(1, need.missing()));
+                        steps.add(new PlanStep(
+                            "Branch mine " + batch + "x diamond at Y=-58 (base " + need.total() + "/" + need.target() + ")",
+                            ActionKind.MINE, "diamond", batch, "mine:diamond"));
+                    }
+                }
+                case "food" -> {
+                    if (food < minFood || need.status() == ZainEconomyManager.StockStatus.CRITICALLY_LOW) {
+                        int batch = Math.min(12, Math.max(4, need.missing()));
+                        steps.add(new PlanStep(
+                            "Gather " + batch + "x food (base " + need.total() + "/" + need.target() + ")",
+                            ActionKind.FARM, "food", batch, "farm:food"));
+                    }
+                }
+                case "stone" -> {
+                    if (!isBlocked(data, "mine:stone", zain.blockPosition(), gameTime)) {
+                        int batch = Math.min(24, Math.max(6, need.missing()));
+                        steps.add(new PlanStep(
+                            "Mine " + batch + "x cobble (base " + need.total() + "/" + need.target() + ")",
+                            ActionKind.MINE, "stone", batch, "mine:stone"));
+                    }
+                }
+                case "coal" -> {
+                    if (!isBlocked(data, "mine:coal", zain.blockPosition(), gameTime)) {
+                        int batch = Math.min(14, Math.max(4, need.missing()));
+                        String tag = need.dynamicallyBoosted() ? " [smelting priority]" : "";
+                        steps.add(new PlanStep(
+                            "Mine " + batch + "x coal at Y=48" + tag + " (base " + need.total() + "/" + need.target() + ")",
+                            ActionKind.MINE, "coal", batch, "mine:coal"));
+                    }
+                }
+                case "redstone" -> {
+                    if (!inNether && pickTier >= 3 && !isBlocked(data, "mine:redstone", zain.blockPosition(), gameTime)) {
+                        int batch = Math.min(12, Math.max(4, need.missing()));
+                        steps.add(new PlanStep(
+                            "Branch mine " + batch + "x redstone at Y=-59 (base " + need.total() + "/" + need.target() + ")",
+                            ActionKind.MINE, "redstone", batch, "mine:redstone"));
+                    }
+                }
+                case "lapis" -> {
+                    if (!inNether && pickTier >= 2 && !isBlocked(data, "mine:lapis", zain.blockPosition(), gameTime)) {
+                        int batch = Math.min(10, Math.max(4, need.missing()));
+                        steps.add(new PlanStep(
+                            "Mine " + batch + "x lapis at Y=0 (base " + need.total() + "/" + need.target() + ")",
+                            ActionKind.MINE, "lapis", batch, "mine:lapis"));
+                    }
+                }
+                default -> {}
+            }
         }
-        if (inNether && pickTier >= 4 && !isBlocked(data, "mine:ancient_debris", zain.blockPosition(), gameTime)) {
+        if (allowNetherAuto && inNether && pickTier >= 4 && !isBlocked(data, "mine:ancient_debris", zain.blockPosition(), gameTime)) {
             steps.add(new PlanStep("Safe Y=15 Nether mining for ancient debris", ActionKind.MINE, "ancient_debris", 4, "mine:ancient_debris"));
         }
-        if (!inNether && pickTier >= 3 && diamonds < 12 && !isBlocked(data, "mine:diamond", zain.blockPosition(), gameTime)) {
-            steps.add(new PlanStep("Branch mine at Y=-58 for diamonds", ActionKind.MINE, "diamond", 4, "mine:diamond"));
-        }
-        if (!inNether && pickTier >= 3 && ZainResourcePlanner.countRedstone(inv) < 16
-            && !isBlocked(data, "mine:redstone", zain.blockPosition(), gameTime)) {
-            steps.add(new PlanStep("Deep mine 12x redstone", ActionKind.MINE, "redstone", 12, "mine:redstone"));
-        }
-        if (!inNether && pickTier >= 2 && ZainResourcePlanner.countLapis(inv) < 12
-            && !isBlocked(data, "mine:lapis", zain.blockPosition(), gameTime)) {
-            steps.add(new PlanStep("Mine 8x lapis for enchanting", ActionKind.MINE, "lapis", 8, "mine:lapis"));
+
+        // 6B. Craft matching spare gear for player/base storage when surplus exists
+        String spareCraft = ZainResourcePlanner.pickSparePlayerGearCraft(zain, data.getGearShareMode());
+        if (spareCraft != null && !isCraftBlocked(data, "craft:" + spareCraft)) {
+            steps.add(new PlanStep("Craft spare gear for player: " + spareCraft.replace('_', ' '), ActionKind.CRAFT, spareCraft, 1, "craft:" + spareCraft));
         }
 
         // 7. Always have a productive next step so he NEVER stands idle
@@ -173,7 +267,18 @@ public final class ZainIndependentPlanner {
         PlanStep next = plan.get(0);
         String prev = data.getIndependentCurrentStep();
         if (!prev.isEmpty() && !prev.equals(next.label())) {
-            data.recordIndependentStepCompleted(prev);
+            // Only count previous step as completed if it is no longer queued anywhere in the plan
+            boolean stillQueued = false;
+            for (PlanStep s : plan) {
+                if (prev.equals(s.label())) {
+                    stillQueued = true;
+                    break;
+                }
+            }
+            String prevGoal = data.getActiveGoalKey();
+            if (!stillQueued && (prevGoal.isEmpty() || data.getGoalFailureCount(prevGoal) == 0)) {
+                data.recordIndependentStepCompleted(prev);
+            }
         }
         data.setIndependentCurrentStep(next.label());
         data.setActiveGoal(next.goalKey(), next.label());
@@ -187,7 +292,10 @@ public final class ZainIndependentPlanner {
                     zain.setCurrentTask("[Independent] Storing surplus items");
                     return true;
                 }
-                // No chest nearby -> craft/explore instead of stalling
+                // Don't reset active exploration every second if already scouting
+                if (zain.getZainState() == ZainState.EXPLORE && zain.isAutonomousTaskActive()) {
+                    return true;
+                }
                 zain.setAutonomousTaskActive(true);
                 zain.setZainState(ZainState.EXPLORE);
                 zain.setCurrentTask("[Independent] Scouting safe spot for storage");
@@ -220,7 +328,11 @@ public final class ZainIndependentPlanner {
                 return true;
             }
             case SHELTER -> {
-                BlockPos origin = zain.blockPosition().offset(2, 0, 2);
+                BlockPos origin = findSafeShelterOrigin(sl, zain.blockPosition());
+                if (origin == null) {
+                    data.recordGoalFailure("night_shelter");
+                    return false;
+                }
                 com.zainai.building.BuildPlan shelter =
                     com.zainai.building.ProceduralHouseBuilder.createQuickNightShelter(origin, data.getBuildMaterialCorrections());
                 shelter.setDimensionId(sl.dimension().location().toString());
@@ -233,6 +345,9 @@ public final class ZainIndependentPlanner {
                 return true;
             }
             case EXPLORE -> {
+                if (zain.getZainState() == ZainState.EXPLORE && zain.isAutonomousTaskActive()) {
+                    return true;
+                }
                 zain.setAutonomousTaskActive(true);
                 zain.setZainState(ZainState.EXPLORE);
                 zain.setCurrentTask("[Independent] " + next.label());
@@ -275,6 +390,102 @@ public final class ZainIndependentPlanner {
         });
     }
 
+    private static boolean isCraftBlocked(ZainSavedData data, String goalKey) {
+        if (data.getGoalFailureCount(goalKey) < 2) {
+            CRAFT_RETRY_AFTER_MS.remove(goalKey);
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        Long retryAt = CRAFT_RETRY_AFTER_MS.get(goalKey);
+        if (retryAt == null) {
+            CRAFT_RETRY_AFTER_MS.put(goalKey, now + CRAFT_RETRY_COOLDOWN_MS);
+            return true;
+        }
+        if (now >= retryAt) {
+            data.clearGoalFailure(goalKey);
+            CRAFT_RETRY_AFTER_MS.remove(goalKey);
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean hasNearbyFurnace(ServerLevel sl, BlockPos center, int radius) {
+        for (int dx = -radius; dx <= radius; dx += 2) {
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dz = -radius; dz <= radius; dz += 2) {
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (sl.hasChunkAt(p) && ZainBlockInteractHelper.isFurnace(sl.getBlockEntity(p))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasNearbyCraftingTable(ServerLevel sl, BlockPos center, int radius) {
+        for (int dx = -radius; dx <= radius; dx += 2) {
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dz = -radius; dz <= radius; dz += 2) {
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (sl.hasChunkAt(p) && sl.getBlockState(p).is(net.minecraft.world.level.block.Blocks.CRAFTING_TABLE)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasNearbyEnchantingTableNeedsShelves(ServerLevel sl, BlockPos center) {
+        for (int dx = -16; dx <= 16; dx++) {
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dz = -16; dz <= 16; dz++) {
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (sl.hasChunkAt(p) && sl.getBlockState(p).is(net.minecraft.world.level.block.Blocks.ENCHANTING_TABLE)) {
+                        return ZainEnchantGoal.countValidBookshelves(sl, p) < 15;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasNearbyAnvil(ServerLevel sl, BlockPos center, int radius) {
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (!sl.hasChunkAt(p)) continue;
+                    net.minecraft.world.level.block.state.BlockState st = sl.getBlockState(p);
+                    if (st.is(net.minecraft.world.level.block.Blocks.ANVIL)
+                        || st.is(net.minecraft.world.level.block.Blocks.CHIPPED_ANVIL)
+                        || st.is(net.minecraft.world.level.block.Blocks.DAMAGED_ANVIL)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static BlockPos findSafeShelterOrigin(ServerLevel sl, BlockPos base) {
+        int[][] offsets = { {3, 3}, {-7, 3}, {3, -7}, {-7, -7}, {5, 0}, {-9, 0} };
+        for (int[] off : offsets) {
+            BlockPos cand = base.offset(off[0], 0, off[1]);
+            if (!sl.hasChunkAt(cand)) continue;
+            net.minecraft.world.level.block.state.BlockState floor = sl.getBlockState(cand.below());
+            net.minecraft.world.level.block.state.BlockState body = sl.getBlockState(cand);
+            if (floor.isSolidRender(sl, cand.below())
+                && !floor.is(net.minecraft.world.level.block.Blocks.WATER)
+                && !floor.is(net.minecraft.world.level.block.Blocks.LAVA)
+                && (body.isAir() || body.canBeReplaced())) {
+                return cand.immutable();
+            }
+        }
+        return null;
+    }
+
     private static boolean isBlocked(ZainSavedData data, String goalKey, BlockPos pos, long gameTime) {
         String key = goalKey.replace("mine:", "");
         if (data.getGoalFailureCount(goalKey) >= 3) {
@@ -304,8 +515,10 @@ public final class ZainIndependentPlanner {
 
     public static void stopIndependentMode(ZainEntity zain, ServerLevel sl, ZainSavedData data, boolean returnToFollow) {
         data.setIndependentMode(false);
+        zain.clearPendingChestTask();
         if (returnToFollow) {
             zain.setBehaviourMode(ZainBehaviourMode.AUTONOMOUS);
+            zain.setAutonomousTaskActive(false);
             zain.setZainState(ZainState.FOLLOW);
             zain.markOwnerCommandActive(600L);
             zain.setCurrentTask("Following you");

@@ -3,6 +3,7 @@ package com.zainai.entity.ai;
 import com.zainai.building.BlueprintParser;
 import com.zainai.building.BuildPlan;
 import com.zainai.building.BuildStep;
+import com.zainai.building.TerrainFoundationAnalyzer;
 import com.zainai.config.ZainConfig;
 import com.zainai.data.MemoryEntry;
 import com.zainai.data.SkillType;
@@ -70,9 +71,30 @@ public class ZainBuildGoal extends Goal {
             return;
         }
 
-        if (!plan.getOrigin().equals(alertedOrigin)) {
+        if (!plan.isTerrainPrepared()) {
+            TerrainFoundationAnalyzer.GroundingResult grounded = TerrainFoundationAnalyzer.analyzeAndGroundPlan(sl, plan, data);
+            plan = grounded.plan();
+            data.setActiveBuildPlan(plan);
             alertedOrigin = plan.getOrigin();
-            reportMissingMaterials(plan);
+            reportMissingMaterials(sl, plan);
+            if (grounded.overlapsProtectedStructure()) {
+                zain.sendLocalizedToOwner(
+                    "Warning! Is build ke area mein purani protected building hai — main uska koi block nahi todunga!",
+                    "Warning! This footprint overlaps a previously protected structure — skipping protected blocks so nothing is damaged!",
+                    "انتباہ! اس جگہ پر پرانی محفوظ عمارت ہے، اس کا کوئی بلاک نہیں توڑوں گا!",
+                    ZainMood.CAUTIOUS
+                );
+            } else if (grounded.supportPillarsAdded() > 0 || grounded.terrainStepsAdded() > 0) {
+                zain.sendLocalizedToOwner(
+                    "Terrain scan complete! Foundation Y=" + grounded.foundationY() + " (support pillars: " + grounded.supportPillarsAdded() + ") — ab strong base se build kar raha hoon.",
+                    "Terrain scanned! Aligned foundation at Y=" + grounded.foundationY() + " (slope pillars: " + grounded.supportPillarsAdded() + ").",
+                    "زمین کا جائزہ مکمل! بنیاد Y=" + grounded.foundationY() + " پر سیٹ کر دی۔",
+                    ZainMood.FOCUSED
+                );
+            }
+        } else if (!plan.getOrigin().equals(alertedOrigin)) {
+            alertedOrigin = plan.getOrigin();
+            reportMissingMaterials(sl, plan);
         }
 
         if (stepCooldown > 0) {
@@ -90,7 +112,7 @@ public class ZainBuildGoal extends Goal {
             BlockPos worldPos = plan.getOrigin().offset(step.getDx(), step.getDy(), step.getDz());
             double distSq = zain.distanceToSqr(worldPos.getX() + 0.5, worldPos.getY() + 0.5, worldPos.getZ() + 0.5);
             if (distSq > 36.0) {
-                zain.getNavigation().moveTo(worldPos.getX() + 0.5, worldPos.getY(), worldPos.getZ() + 0.5, 1.15D);
+                zain.getNavigation().moveTo(worldPos.getX() + 0.5, worldPos.getY(), worldPos.getZ() + 0.5, 1.26D);
                 zain.setCurrentTask("Walking to build " + plan.getName());
                 return;
             }
@@ -105,7 +127,15 @@ public class ZainBuildGoal extends Goal {
 
             if ("minecraft:air".equals(step.getBlockId()) || step.isRequiresClearing()) {
                 if (!existing.isAir()) {
-                    sl.destroyBlock(worldPos, true, zain);
+                    String dimId = sl.dimension().location().toString();
+                    if (data.isProtectedFromBreaking(dimId, worldPos, plan)) {
+                        zain.setCurrentTask("Protecting old structure block");
+                        plan.advanceStep();
+                        data.setDirty();
+                        continue;
+                    }
+                    Block.dropResources(existing, sl, worldPos, sl.getBlockEntity(worldPos), zain, zain.getMainHandItem().copy());
+                    sl.destroyBlock(worldPos, false, zain);
                 }
             } else {
                 Block block = BlueprintParser.resolveBlock(step.getBlockId());
@@ -147,18 +177,22 @@ public class ZainBuildGoal extends Goal {
                         : orientBlockState(sl, worldPos, block.defaultBlockState(), facing);
                     sl.setBlockAndUpdate(worldPos, placedState);
 
-                    if (block instanceof DoorBlock && sl.isEmptyBlock(worldPos.above())) {
+                    if (block instanceof DoorBlock
+                        && placedState.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                        && sl.hasChunkAt(worldPos.above())
+                        && sl.getBlockState(worldPos.above()).canBeReplaced()) {
                         BlockState upperHalf = placedState.setValue(
                             BlockStateProperties.DOUBLE_BLOCK_HALF,
                             DoubleBlockHalf.UPPER
                         );
                         sl.setBlockAndUpdate(worldPos.above(), upperHalf);
-                    } else if (block instanceof BedBlock) {
+                    } else if (block instanceof BedBlock
+                        && placedState.hasProperty(BedBlock.PART)) {
                         Direction bedFacing = placedState.hasProperty(BedBlock.FACING)
                             ? placedState.getValue(BedBlock.FACING)
                             : facing;
                         BlockPos headPos = worldPos.relative(bedFacing);
-                        if (sl.isEmptyBlock(headPos)) {
+                        if (sl.hasChunkAt(headPos) && sl.getBlockState(headPos).canBeReplaced()) {
                             sl.setBlockAndUpdate(worldPos, placedState.setValue(BedBlock.PART, BedPart.FOOT));
                             sl.setBlockAndUpdate(headPos, placedState.setValue(BedBlock.PART, BedPart.HEAD));
                         }
@@ -186,14 +220,19 @@ public class ZainBuildGoal extends Goal {
         }
     }
 
-    private void reportMissingMaterials(BuildPlan plan) {
+    private void reportMissingMaterials(ServerLevel sl, BuildPlan plan) {
+        ZainEconomyManager.auditAllBaseStorage(zain, sl, false);
+        ZainSavedData data = ZainSavedData.get(sl);
         StringBuilder missing = new StringBuilder();
         int shown = 0;
         for (Map.Entry<String, Integer> entry : plan.getMaterialCounts().entrySet()) {
             Block b = BlueprintParser.resolveBlock(entry.getKey());
             Item item = b.asItem();
             if (item == null) continue;
-            int have = ZainInventoryManager.countItem(zain.getBackpack(), item);
+            String shortKey = entry.getKey().replace("minecraft:", "");
+            int haveBag = ZainInventoryManager.countItem(zain.getBackpack(), item);
+            int haveChest = countExactItemInRememberedChests(data, shortKey);
+            int have = haveBag + haveChest;
             int need = entry.getValue();
             if (have < need) {
                 if (shown >= 4) {
@@ -201,18 +240,28 @@ public class ZainBuildGoal extends Goal {
                     break;
                 }
                 if (!missing.isEmpty()) missing.append(", ");
-                missing.append(need - have).append("x ").append(entry.getKey().replace("minecraft:", ""));
+                missing.append(need - have).append("x ").append(shortKey);
                 shown++;
             }
         }
         if (!missing.isEmpty()) {
             zain.sendLocalizedToOwner(
-                "Build ke liye ye saman pehle jama karna hoga: " + missing + ". Collect karo ya mere bag mein rakh do!",
-                "Need these materials before finishing: " + missing + ". Gather them or put them in my backpack!",
-                "تعمیر کے لیے یہ سامان درکار ہے: " + missing,
+                "Chests + bag check karne ke baad build ke liye ye saman kam hai: " + missing + ". Collect karo ya mere bag mein rakh do!",
+                "After checking chests + bag, still missing for build: " + missing + ". Gather them or put them in my backpack!",
+                "چیسٹ اور بیگ چیک کرنے کے بعد تعمیر کے لیے یہ سامان کم ہے: " + missing,
                 ZainMood.CURIOUS
             );
         }
+    }
+
+    private static int countExactItemInRememberedChests(ZainSavedData data, String itemPath) {
+        int total = 0;
+        String lower = itemPath.toLowerCase(java.util.Locale.ROOT);
+        for (Map<String, Integer> map : data.getAllStorageItemCounts().values()) {
+            Integer c = map.get(lower);
+            if (c != null) total += c;
+        }
+        return total;
     }
 
     private int countRemainingNeeded(BuildPlan plan, String blockId, Item item) {
@@ -359,10 +408,24 @@ public class ZainBuildGoal extends Goal {
 
     private void finishPlan(ZainSavedData data, BuildPlan plan) {
         alertedOrigin = null;
-        data.addMemory(MemoryEntry.Category.BUILD,
-            "Built " + plan.getName() + " (" + plan.getSteps().size() + " blocks) at " + plan.getOrigin().toShortString());
+        String inspectSummary = "";
         if (zain.level() instanceof ServerLevel sl) {
+            String dimId = sl.dimension().location().toString();
+            data.finalizeProtectedStructure(plan, dimId);
+            TerrainFoundationAnalyzer.VerificationReport report = TerrainFoundationAnalyzer.inspectCompletedBuild(sl, plan, data);
+            inspectSummary = report.summary();
             data.recordRoutineCompleted("BUILDING_STORAGE", sl.getGameTime());
+        }
+        data.addMemory(MemoryEntry.Category.BUILD,
+            "Built & permanently protected " + plan.getName() + " (" + plan.getSteps().size() + " blocks) at " + plan.getOrigin().toShortString());
+        if (zain.level() instanceof ServerLevel sl2) {
+            com.zainai.brain.ZainBrainCore.completeTaskByObjectiveHint(data, plan.getName(), sl2);
+            data.addJournalEntry(new com.zainai.brain.ZainBrainCore.JournalEntry(
+                com.zainai.brain.ZainBrainCore.JournalType.BUILD,
+                "Completed build: " + plan.getName() + " (" + plan.getSteps().size() + " blocks)",
+                sl2.dimension().location().toString(),
+                plan.getOrigin(),
+                ZainCampaignManager.getWorldDay(sl2)));
         }
         data.completeSharedProject(plan.getName());
         data.completePromise(plan.getName());
@@ -376,10 +439,11 @@ public class ZainBuildGoal extends Goal {
         zain.triggerEmote(com.zainai.entity.ZainEmote.CELEBRATE);
         zain.setZainState(ZainState.FOLLOW);
         zain.setCurrentTask("Finished " + plan.getName() + "!");
+        String checkNote = inspectSummary.isEmpty() ? "" : " | " + inspectSummary;
         zain.sendLocalizedToOwner(
-            "Done! " + plan.getName() + " tayyar hai! Koi change chahiye to batao.",
-            "Done! " + plan.getName() + " is ready! Tell me if you want any changes.",
-            "مکمل! " + plan.getName() + " تیار ہے!",
+            "Done! " + plan.getName() + " tayyar aur permanently PROTECTED hai!" + checkNote,
+            "Done! " + plan.getName() + " is ready and permanently PROTECTED!" + checkNote,
+            "مکمل! " + plan.getName() + " تیار اور ہمیشہ کے لیے محفوظ ہے!",
             ZainMood.PROUD
         );
         zain.syncSnapshotToOwner();

@@ -30,6 +30,8 @@ public class ZainFollowPlayerGoal extends Goal {
     private int recalcTicks = 0;
     private int stuckTicks = 0;
     private int navCooldown = 0;
+    private int failedNavAttempts = 0;
+    private int locationSaveTicker = 0;
     private BlockPos lastPos = BlockPos.ZERO;
 
     public ZainFollowPlayerGoal(ZainEntity zain) {
@@ -76,6 +78,13 @@ public class ZainFollowPlayerGoal extends Goal {
         double dist = zain.distanceTo(owner);
         if (navCooldown > 0) navCooldown--;
 
+        // Periodically persist last known owner location so Zain remembers where to regroup after restarts
+        if (++locationSaveTicker >= 100) {
+            locationSaveTicker = 0;
+            com.zainai.data.ZainSavedData.get(sl).updateLastKnownOwnerLocation(
+                owner.blockPosition(), owner.level().dimension().location().toString());
+        }
+
         // Smooth ocean/river crossing: ride inside owner's boat when available
         if (owner.getVehicle() instanceof Boat boat) {
             if (zain.getVehicle() == boat) {
@@ -95,7 +104,17 @@ public class ZainFollowPlayerGoal extends Goal {
         if (dist <= desiredDist - 0.3 && zain.getZainState() == ZainState.FOLLOW) {
             zain.getNavigation().stop();
             zain.setSprinting(false);
+            failedNavAttempts = 0;
             return;
+        }
+
+        // If owner is in another dimension or extremely far away, ask politely via safe two-way TPA (respects cooldown)
+        if (owner instanceof net.minecraft.server.level.ServerPlayer spOwner) {
+            boolean differentDim = !zain.level().dimension().equals(owner.level().dimension());
+            int criticalDist = ZainConfig.COMMON.criticalDistanceBlocks.get();
+            if (differentDim || dist >= criticalDist) {
+                com.zainai.entity.ai.ZainTpaManager.maybeRequestAutoTpa(zain, spOwner.serverLevel(), spOwner, dist, false);
+            }
         }
 
         // Real swimming, drowning resurfacing & optional real boat crossing across rivers/oceans
@@ -158,6 +177,7 @@ public class ZainFollowPlayerGoal extends Goal {
                 }
                 if (moved) {
                     stuckTicks = 0;
+                    failedNavAttempts = 0;
                     navCooldown = 14;
                 } else if (stuckTicks >= 48) {
                     // Sidestep recovery to escape tight corners without teleporting
@@ -166,11 +186,19 @@ public class ZainFollowPlayerGoal extends Goal {
                     zain.getNavigation().moveTo(side.getX() + 0.5, side.getY(), side.getZ() + 0.5, 1.1D);
                     stuckTicks = 0;
                     navCooldown = 25;
+                    failedNavAttempts++;
+                    // Only prompt TPA after repeated legitimate recovery failures and significant separation
+                    if (failedNavAttempts >= 3 && owner instanceof net.minecraft.server.level.ServerPlayer spOwner) {
+                        com.zainai.entity.ai.ZainTpaManager.maybeRequestAutoTpa(zain, spOwner.serverLevel(), spOwner, dist, true);
+                    }
                 }
             }
         } else if (!current.equals(lastPos)) {
             lastPos = current;
             stuckTicks = 0;
+            if (dist <= 16.0) {
+                failedNavAttempts = 0;
+            }
         }
 
         if (zain.getZainState() == ZainState.RETURN_TO_PLAYER && dist <= 4.0) {
@@ -186,5 +214,6 @@ public class ZainFollowPlayerGoal extends Goal {
             zain.setShiftKeyDown(false);
         }
         stuckTicks = 0;
+        failedNavAttempts = 0;
     }
 }

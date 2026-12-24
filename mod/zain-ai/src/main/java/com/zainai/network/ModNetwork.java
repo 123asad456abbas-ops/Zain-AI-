@@ -63,5 +63,13 @@ public final class ModNetwork {
         CHANNEL.registerMessage(id++, S2COpenZainScreenPacket.class,
             S2COpenZainScreenPacket::encode, S2COpenZainScreenPacket::decode,
             S2COpenZainScreenPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+
+        CHANNEL.registerMessage(id++, S2CAreaStatePacket.class,
+            S2CAreaStatePacket::encode, S2CAreaStatePacket::decode,
+            S2CAreaStatePacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+
+        CHANNEL.registerMessage(id++, C2SAreaPresetActionPacket.class,
+            C2SAreaPresetActionPacket::encode, C2SAreaPresetActionPacket::decode,
+            C2SAreaPresetActionPacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
     }
 }

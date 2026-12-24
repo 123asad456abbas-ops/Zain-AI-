@@ -1,6 +1,5 @@
 package com.zainai.network;
 
-import com.zainai.client.ClientPacketHandler;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
@@ -15,10 +14,10 @@ public final class S2CZainChatMessagePacket {
     public final String language;
 
     public S2CZainChatMessagePacket(String speaker, String message, String mood, String language) {
-        this.speaker = speaker;
-        this.message = message;
-        this.mood = mood;
-        this.language = language;
+        this.speaker = speaker == null ? "Zain" : speaker;
+        this.message = message == null ? "" : message;
+        this.mood = mood == null ? "CHEERFUL" : mood;
+        this.language = language == null ? "en" : language;
     }
 
     public static void encode(S2CZainChatMessagePacket msg, FriendlyByteBuf buf) {
@@ -35,7 +34,7 @@ public final class S2CZainChatMessagePacket {
     public static void handle(S2CZainChatMessagePacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
         NetworkEvent.Context ctx = ctxSupplier.get();
         ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
-            ClientPacketHandler.handleChat(msg)
+            com.zainai.client.ClientPacketHandler.handleChat(msg)
         ));
         ctx.setPacketHandled(true);
     }

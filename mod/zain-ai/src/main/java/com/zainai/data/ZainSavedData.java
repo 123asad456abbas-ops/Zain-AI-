@@ -77,6 +77,54 @@ public final class ZainSavedData extends SavedData {
     private final Map<String, BlockPos> storageLocations = new LinkedHashMap<>();
     private final Map<String, List<BlockPos>> storageLocationsMulti = new LinkedHashMap<>();
     private final Map<Long, String> storageSummaries = new LinkedHashMap<>();
+    private final Map<Long, Map<String, Integer>> storageItemCounts = new LinkedHashMap<>();
+    private boolean storageDirty = true;
+    private long lastStorageAuditMs = 0L;
+
+    // Permanent Build Protection Registry (survives restarts, deaths, unloads)
+    public static final class ProtectedStructure {
+        public final String id;
+        public final String name;
+        public final String structureType;
+        public final String dimensionId;
+        public final BlockPos minPos;
+        public final BlockPos maxPos;
+        public final int foundationY;
+        public boolean completed;
+        public boolean protectedFlag;
+        public final java.util.Set<Long> placedBlocks = new java.util.LinkedHashSet<>();
+
+        public ProtectedStructure(
+            String id, String name, String structureType, String dimensionId,
+            BlockPos minPos, BlockPos maxPos, int foundationY, boolean completed, boolean protectedFlag
+        ) {
+            this.id = id;
+            this.name = name == null || name.isBlank() ? "Structure" : name;
+            this.structureType = structureType == null || structureType.isBlank() ? "building" : structureType;
+            this.dimensionId = dimensionId == null || dimensionId.isBlank() ? "minecraft:overworld" : dimensionId;
+            this.minPos = minPos.immutable();
+            this.maxPos = maxPos.immutable();
+            this.foundationY = foundationY;
+            this.completed = completed;
+            this.protectedFlag = protectedFlag;
+        }
+
+        public boolean containsBounds(String dim, BlockPos pos) {
+            if (!protectedFlag || pos == null || !dimensionId.equals(dim)) return false;
+            return pos.getX() >= minPos.getX() && pos.getX() <= maxPos.getX()
+                && pos.getY() >= minPos.getY() && pos.getY() <= maxPos.getY()
+                && pos.getZ() >= minPos.getZ() && pos.getZ() <= maxPos.getZ();
+        }
+
+        public boolean containsBlock(String dim, BlockPos pos) {
+            if (!protectedFlag || pos == null || !dimensionId.equals(dim)) return false;
+            return placedBlocks.contains(pos.asLong()) || (completed && containsBounds(dim, pos));
+        }
+    }
+
+    private static final int MAX_PROTECTED_STRUCTURES = 64;
+    private final List<ProtectedStructure> protectedStructures = new ArrayList<>();
+    private final java.util.Set<Long> permanentPlacedBlocks = new java.util.LinkedHashSet<>();
 
     // Dynamic Daily Routine: last completion tick per activity & current phase label
     private final Map<String, Long> routineLastDoneTick = new LinkedHashMap<>();
@@ -156,6 +204,94 @@ public final class ZainSavedData extends SavedData {
     private int independentCompletedCount = 0;
     private String independentAiNote = "";
     private long lastIndependentAiPlanMs = 0L;
+
+    // Runtime preference overrides (empty = follow ZainConfig.COMMON defaults)
+    private String chatVerbosity = "";
+    private String progressionMode = "";
+    private String gearShareMode = "";
+
+    // Builder Wand selections, saved area presets & persistent area construction task
+    private static final int MAX_AREA_PRESETS = 64;
+    private static final int MAX_AREA_UNDO = 5;
+    private static final int MAX_AREA_QUEUE = 16;
+    private final Map<UUID, com.zainai.area.AreaSelection> areaSelections = new LinkedHashMap<>();
+    private final Map<UUID, String> activeAreaPresetNames = new LinkedHashMap<>();
+    private final List<com.zainai.area.SavedAreaPreset> areaPresets = new ArrayList<>();
+    private final List<com.zainai.area.AreaUndoRecord> areaUndoHistory = new ArrayList<>();
+    private final List<com.zainai.area.AreaTask> areaTaskQueue = new ArrayList<>();
+    private com.zainai.area.AreaClipboard areaClipboard = null;
+    private com.zainai.area.AreaTask activeAreaTask = null;
+    private final com.zainai.entity.ai.CombatExperienceMemory combatExperience = new com.zainai.entity.ai.CombatExperienceMemory();
+
+    // Persistent Vertical Fall Recovery & Trap-Avoidance Memory
+    private static final int MAX_TRAP_AVOID_SPOTS = 24;
+    private boolean escapeActive = false;
+    private String escapeStrategy = "NONE";
+    private BlockPos escapeOriginPos = null;
+    private int escapeGoalY = 0;
+    private String escapeDirection = "NORTH";
+    private String escapeResumeState = "FOLLOW";
+    private String escapeResumeTask = "";
+    private int escapeBlocksUsed = 0;
+    private int escapeFailures = 0;
+    private String lastEscapeSummary = "";
+    private final List<BlockPos> trapAvoidSpots = new ArrayList<>();
+
+    // Persistent Companion TAB Identity & Two-Way TPA State
+    private UUID zainTabUuid = null;
+    private String zainDisplayName = "Zain";
+    private boolean tpaEnabled = true;
+    private boolean autoAcceptTpa = false;
+    private BlockPos lastKnownOwnerPos = null;
+    private String lastKnownOwnerDim = "minecraft:overworld";
+    private String tpaPreTaskState = "";
+    private String tpaPreTaskLabel = "";
+    private long lastZainAutoTpaMs = 0L;
+    private long lastOwnerTpaRequestMs = 0L;
+    private long lastZainTpaRequestMs = 0L;
+    private String pendingTpaDirection = "";
+    private UUID pendingTpaRequesterUuid = null;
+    private String pendingTpaRequesterName = "";
+    private String pendingTpaTargetDim = "minecraft:overworld";
+    private BlockPos pendingTpaTargetPos = null;
+    private long pendingTpaExpiresMs = 0L;
+
+    // Shared Team Objective & Decision Transparency
+    private String sharedObjectiveTitle = "";
+    private final List<String> sharedObjectiveSteps = new ArrayList<>();
+    private int sharedObjectiveDoneCount = 0;
+    private String lastDecisionReason = "";
+
+    // ZAIN BRAIN 2.0 — Central Intelligence Persistent State (bounded collections)
+    private static final int MAX_WAYPOINTS = 40;
+    private static final int MAX_JOURNAL_ENTRIES = 60;
+    private static final int MAX_BRAIN_TASKS = 32;
+    private static final int MAX_DANGER_LOCATIONS = 24;
+
+    private String personalityProfile = "";
+    private boolean autonomyPaused = false;
+    private BlockPos personalHomePos = null;
+    private String personalHomeDim = "minecraft:overworld";
+    private final List<com.zainai.brain.ZainBrainCore.NamedLocation> waypoints = new ArrayList<>();
+    private final List<com.zainai.brain.ZainBrainCore.JournalEntry> adventureJournal = new ArrayList<>();
+    private final List<com.zainai.brain.ZainBrainCore.BrainTask> brainTasks = new ArrayList<>();
+    private final List<com.zainai.brain.ZainBrainCore.NamedLocation> dangerLocations = new ArrayList<>();
+    private int completedTaskCount = 0;
+    private int failedTaskCount = 0;
+    private int nextTaskSeq = 1;
+    private long lastAutonomousGoalDay = 0L;
+
+    // EXPANSION 3.0 — Persistent State (bounded collections)
+    private static final int MAX_TREASURE_SITES = 32;
+    private static final int MAX_TEAM_MEMBERS = 24;
+
+    private com.zainai.expansion.ZainExpeditionManager.ExpeditionState expeditionState = new com.zainai.expansion.ZainExpeditionManager.ExpeditionState();
+    private com.zainai.expansion.ZainDeathRecoveryManager.DeathRecord detailedDeathRecord = new com.zainai.expansion.ZainDeathRecoveryManager.DeathRecord();
+    private final Map<String, BlockPos> portalPositions = new LinkedHashMap<>();
+    private final List<com.zainai.expansion.ZainTreasureHunter.TreasureSite> treasureSites = new ArrayList<>();
+    private final List<com.zainai.expansion.ZainMultiplayerTeamManager.TeamMember> teamMembers = new ArrayList<>();
+    private int totalTradesCompleted = 0;
+    private String lastTradeSummary = "";
 
     public static ZainSavedData get(ServerLevel level) {
         ServerLevel overworld = level.getServer().overworld();
@@ -284,12 +420,349 @@ public final class ZainSavedData extends SavedData {
     }
 
     public void recordBuiltBlock(BlockPos pos, String blockId) {
-        recentBuiltBlocks.put(pos.asLong(), blockId);
+        long key = pos.asLong();
+        recentBuiltBlocks.put(key, blockId);
         while (recentBuiltBlocks.size() > 200) {
             Long oldest = recentBuiltBlocks.keySet().iterator().next();
             recentBuiltBlocks.remove(oldest);
         }
+        permanentPlacedBlocks.add(key);
+        if (activeBuildPlan != null) {
+            String dim = activeBuildPlan.getDimensionId();
+            ProtectedStructure active = findOrCreateActiveStructureRecord(activeBuildPlan, dim);
+            active.placedBlocks.add(key);
+        }
         setDirty();
+    }
+
+    public ProtectedStructure findOrCreateActiveStructureRecord(BuildPlan plan, String dimId) {
+        String dim = dimId == null || dimId.isBlank() ? "minecraft:overworld" : dimId;
+        String id = plan.getName().toLowerCase().replaceAll("[^a-z0-9]+", "_")
+            + "@" + plan.getOrigin().getX() + "_" + plan.getOrigin().getY() + "_" + plan.getOrigin().getZ();
+        for (ProtectedStructure s : protectedStructures) {
+            if (s.id.equals(id) && s.dimensionId.equals(dim)) return s;
+        }
+        int minX = plan.getOrigin().getX(), maxX = minX;
+        int minY = plan.getOrigin().getY(), maxY = minY;
+        int minZ = plan.getOrigin().getZ(), maxZ = minZ;
+        for (com.zainai.building.BuildStep st : plan.getSteps()) {
+            int wx = plan.getOrigin().getX() + st.getDx();
+            int wy = plan.getOrigin().getY() + st.getDy();
+            int wz = plan.getOrigin().getZ() + st.getDz();
+            if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+            if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+            if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+        }
+        ProtectedStructure created = new ProtectedStructure(
+            id, plan.getName(), plan.getStructureType(), dim,
+            new BlockPos(minX, minY, minZ), new BlockPos(maxX, maxY, maxZ),
+            plan.getFoundationY() != 0 ? plan.getFoundationY() : plan.getOrigin().getY(),
+            false, true
+        );
+        protectedStructures.add(created);
+        while (protectedStructures.size() > MAX_PROTECTED_STRUCTURES) {
+            protectedStructures.remove(0);
+        }
+        setDirty();
+        return created;
+    }
+
+    public void finalizeProtectedStructure(BuildPlan plan, String dimId) {
+        if (plan == null) return;
+        ProtectedStructure s = findOrCreateActiveStructureRecord(plan, dimId);
+        s.completed = true;
+        s.protectedFlag = true;
+        setDirty();
+    }
+
+    public boolean isProtectedBlock(String dimId, BlockPos pos) {
+        if (pos == null) return false;
+        long key = pos.asLong();
+        if (permanentPlacedBlocks.contains(key)) return true;
+        String dim = dimId == null || dimId.isBlank() ? "minecraft:overworld" : dimId;
+        for (ProtectedStructure s : protectedStructures) {
+            if (s.containsBlock(dim, pos)) return true;
+        }
+        return false;
+    }
+
+    /** Returns true if a block MUST NOT be broken (protects all completed builds; only allows editing the active unfinished build). */
+    public boolean isProtectedFromBreaking(String dimId, BlockPos pos, BuildPlan currentActivePlan) {
+        if (pos == null) return false;
+        String dim = dimId == null || dimId.isBlank() ? "minecraft:overworld" : dimId;
+        for (ProtectedStructure s : protectedStructures) {
+            if (!s.protectedFlag || !s.dimensionId.equals(dim)) continue;
+            if (s.completed && (s.placedBlocks.contains(pos.asLong()) || s.containsBounds(dim, pos))) {
+                return true;
+            }
+            if (!s.completed && s.placedBlocks.contains(pos.asLong())) {
+                if (currentActivePlan == null) return true;
+                String activeId = currentActivePlan.getName().toLowerCase().replaceAll("[^a-z0-9]+", "_")
+                    + "@" + currentActivePlan.getOrigin().getX() + "_" + currentActivePlan.getOrigin().getY() + "_" + currentActivePlan.getOrigin().getZ();
+                if (!s.id.equals(activeId)) return true;
+            }
+        }
+        for (com.zainai.area.SavedAreaPreset preset : areaPresets) {
+            if (preset.isProtected() && preset.contains(dim, pos)) {
+                return true;
+            }
+        }
+        return permanentPlacedBlocks.contains(pos.asLong()) && (currentActivePlan == null);
+    }
+
+    public List<ProtectedStructure> getProtectedStructures() {
+        return Collections.unmodifiableList(protectedStructures);
+    }
+
+    public boolean removeProtectionByName(String name) {
+        if (name == null || name.isBlank()) return false;
+        String target = name.trim().toLowerCase();
+        boolean removed = false;
+        for (ProtectedStructure s : protectedStructures) {
+            if (s.name.toLowerCase().contains(target) && s.protectedFlag) {
+                s.protectedFlag = false;
+                permanentPlacedBlocks.removeAll(s.placedBlocks);
+                removed = true;
+            }
+        }
+        if (removed) setDirty();
+        return removed;
+    }
+
+    // ---- Builder Wand Area Selection & Task Protection Helpers ----
+
+    public com.zainai.area.AreaSelection getAreaSelection(UUID playerId) {
+        return playerId == null ? null : areaSelections.get(playerId);
+    }
+
+    public com.zainai.area.AreaSelection getOrCreateAreaSelection(UUID playerId, String dimId) {
+        com.zainai.area.AreaSelection sel = areaSelections.get(playerId);
+        if (sel == null) {
+            sel = new com.zainai.area.AreaSelection(dimId, null, null);
+            areaSelections.put(playerId, sel);
+        }
+        return sel;
+    }
+
+    public void setAreaSelection(UUID playerId, com.zainai.area.AreaSelection selection) {
+        if (playerId == null) return;
+        if (selection == null || !selection.hasAnyPos()) {
+            areaSelections.remove(playerId);
+        } else {
+            areaSelections.put(playerId, selection.copy());
+        }
+        setDirty();
+    }
+
+    public void clearAreaSelection(UUID playerId) {
+        if (playerId != null) {
+            boolean changed = areaSelections.remove(playerId) != null;
+            changed |= activeAreaPresetNames.remove(playerId) != null;
+            if (changed) setDirty();
+        }
+    }
+
+    public String getActiveAreaPresetName(UUID playerId) {
+        return playerId == null ? "" : activeAreaPresetNames.getOrDefault(playerId, "");
+    }
+
+    public void setActiveAreaPresetName(UUID playerId, String presetName) {
+        if (playerId == null) return;
+        if (presetName == null || presetName.isBlank()) {
+            if (activeAreaPresetNames.remove(playerId) != null) setDirty();
+        } else {
+            activeAreaPresetNames.put(playerId, presetName.trim());
+            setDirty();
+        }
+    }
+
+    public List<com.zainai.area.SavedAreaPreset> getAreaPresets() {
+        return Collections.unmodifiableList(areaPresets);
+    }
+
+    public com.zainai.area.SavedAreaPreset findAreaPresetExact(String name) {
+        if (name == null || name.isBlank()) return null;
+        String key = com.zainai.area.SavedAreaPreset.normalizeKey(name);
+        for (com.zainai.area.SavedAreaPreset p : areaPresets) {
+            if (com.zainai.area.SavedAreaPreset.normalizeKey(p.getName()).equals(key)) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Finds saved areas matching a query: returns exact match alone if present,
+     * otherwise all substring/normalized matches so Zain never guesses ambiguously.
+     */
+    public List<com.zainai.area.SavedAreaPreset> findAreaPresetsMatching(String query) {
+        if (query == null || query.isBlank()) return Collections.emptyList();
+        String key = com.zainai.area.SavedAreaPreset.normalizeKey(query);
+        if (key.isEmpty()) return Collections.emptyList();
+        com.zainai.area.SavedAreaPreset exact = findAreaPresetExact(query);
+        if (exact != null) return Collections.singletonList(exact);
+        List<com.zainai.area.SavedAreaPreset> matches = new ArrayList<>();
+        for (com.zainai.area.SavedAreaPreset p : areaPresets) {
+            String pKey = com.zainai.area.SavedAreaPreset.normalizeKey(p.getName());
+            if (pKey.contains(key) || (pKey.length() >= 3 && key.contains(pKey))) {
+                matches.add(p);
+            }
+        }
+        return matches;
+    }
+
+    public boolean putAreaPreset(com.zainai.area.SavedAreaPreset preset) {
+        if (preset == null) return false;
+        for (int i = 0; i < areaPresets.size(); i++) {
+            if (areaPresets.get(i).getId().equals(preset.getId())) {
+                areaPresets.set(i, preset);
+                setDirty();
+                return true;
+            }
+        }
+        if (areaPresets.size() >= MAX_AREA_PRESETS) {
+            return false;
+        }
+        areaPresets.add(preset);
+        setDirty();
+        return true;
+    }
+
+    public boolean removeAreaPreset(String id) {
+        if (id == null || id.isBlank()) return false;
+        boolean removed = areaPresets.removeIf(p -> p.getId().equals(id));
+        if (removed) {
+            setDirty();
+        }
+        return removed;
+    }
+
+    public List<com.zainai.area.SavedAreaPreset> findOverlappingPresets(com.zainai.area.AreaSelection sel, String excludeId) {
+        List<com.zainai.area.SavedAreaPreset> overlaps = new ArrayList<>();
+        if (sel == null || !sel.isComplete()) return overlaps;
+        for (com.zainai.area.SavedAreaPreset p : areaPresets) {
+            if (excludeId != null && excludeId.equals(p.getId())) continue;
+            if (p.intersectsBox(sel.getDimensionId(), sel.getMinPos(), sel.getMaxPos())) {
+                overlaps.add(p);
+            }
+        }
+        return overlaps;
+    }
+
+    public com.zainai.area.AreaTask getActiveAreaTask() {
+        return activeAreaTask;
+    }
+
+    public void setActiveAreaTask(com.zainai.area.AreaTask task) {
+        this.activeAreaTask = task;
+        setDirty();
+    }
+
+    public int getAreaUndoCount() { return areaUndoHistory.size(); }
+
+    public com.zainai.area.AreaUndoRecord peekAreaUndo() {
+        return areaUndoHistory.isEmpty() ? null : areaUndoHistory.get(areaUndoHistory.size() - 1);
+    }
+
+    public void pushAreaUndo(com.zainai.area.AreaUndoRecord record) {
+        if (record == null || record.isEmpty()) return;
+        areaUndoHistory.add(record);
+        while (areaUndoHistory.size() > MAX_AREA_UNDO) {
+            areaUndoHistory.remove(0);
+        }
+        setDirty();
+    }
+
+    public com.zainai.area.AreaUndoRecord popAreaUndo() {
+        if (areaUndoHistory.isEmpty()) return null;
+        com.zainai.area.AreaUndoRecord rec = areaUndoHistory.remove(areaUndoHistory.size() - 1);
+        setDirty();
+        return rec;
+    }
+
+    public List<com.zainai.area.AreaTask> getQueuedAreaTasks() {
+        return Collections.unmodifiableList(areaTaskQueue);
+    }
+
+    public int getAreaTaskQueueCount() { return areaTaskQueue.size(); }
+
+    public boolean enqueueAreaTask(com.zainai.area.AreaTask task) {
+        if (task == null || areaTaskQueue.size() >= MAX_AREA_QUEUE) return false;
+        areaTaskQueue.add(task);
+        setDirty();
+        return true;
+    }
+
+    public com.zainai.area.AreaTask pollNextQueuedAreaTask() {
+        if (areaTaskQueue.isEmpty()) return null;
+        com.zainai.area.AreaTask next = areaTaskQueue.remove(0);
+        setDirty();
+        return next;
+    }
+
+    public int clearAreaTaskQueue() {
+        int n = areaTaskQueue.size();
+        if (n > 0) {
+            areaTaskQueue.clear();
+            setDirty();
+        }
+        return n;
+    }
+
+    public com.zainai.area.AreaClipboard getAreaClipboard() { return areaClipboard; }
+
+    public void setAreaClipboard(com.zainai.area.AreaClipboard clipboard) {
+        this.areaClipboard = clipboard;
+        setDirty();
+    }
+
+    public List<String> findProtectedStructuresInSelection(String dimId, com.zainai.area.AreaSelection sel) {
+        List<String> names = new ArrayList<>();
+        if (sel == null || !sel.isComplete()) return names;
+        String dim = dimId == null || dimId.isBlank() ? "minecraft:overworld" : dimId;
+        for (ProtectedStructure s : protectedStructures) {
+            if (!s.protectedFlag || !s.dimensionId.equals(dim)) continue;
+            if (sel.intersectsBox(dim, s.minPos, s.maxPos)) {
+                if (!names.contains(s.name)) names.add(s.name);
+            }
+        }
+        for (com.zainai.area.SavedAreaPreset p : areaPresets) {
+            if (!p.isProtected() || !p.getDimensionId().equals(dim)) continue;
+            if (sel.intersectsBox(dim, p.getMinPos(), p.getMaxPos())) {
+                String label = p.getName() + " (Saved Area)";
+                if (!names.contains(label)) names.add(label);
+            }
+        }
+        return names;
+    }
+
+    public boolean isProtectedFromAreaEdit(String dimId, BlockPos pos) {
+        return isProtectedFromBreaking(dimId, pos, null);
+    }
+
+    public ProtectedStructure markOwnerProtectedRegion(String name, com.zainai.area.AreaSelection sel) {
+        if (sel == null || !sel.isComplete()) return null;
+        String safeName = (name == null || name.isBlank()) ? "Owner Region" : name.trim();
+        String id = "owner_" + safeName.toLowerCase().replaceAll("[^a-z0-9]+", "_")
+            + "@" + sel.getMinX() + "_" + sel.getMinY() + "_" + sel.getMinZ();
+        for (ProtectedStructure existing : protectedStructures) {
+            if (existing.id.equals(id) && existing.dimensionId.equals(sel.getDimensionId())) {
+                existing.completed = true;
+                existing.protectedFlag = true;
+                setDirty();
+                return existing;
+            }
+        }
+        ProtectedStructure created = new ProtectedStructure(
+            id, safeName, "owner_region", sel.getDimensionId(),
+            sel.getMinPos(), sel.getMaxPos(), sel.getMinY(), true, true
+        );
+        protectedStructures.add(created);
+        while (protectedStructures.size() > MAX_PROTECTED_STRUCTURES) {
+            protectedStructures.remove(0);
+        }
+        setDirty();
+        return created;
     }
 
     public String getOriginalBuiltBlock(BlockPos pos) {
@@ -579,12 +1052,47 @@ public final class ZainSavedData extends SavedData {
         if (!visitedBiomes.isEmpty()) {
             sb.append(" | Biomes seen: ").append(visitedBiomes.size());
         }
+        if (!areaPresets.isEmpty()) {
+            sb.append(" | Saved areas (").append(areaPresets.size()).append("): ");
+            int limit = Math.min(8, areaPresets.size());
+            for (int i = 0; i < limit; i++) {
+                if (i > 0) sb.append(", ");
+                com.zainai.area.SavedAreaPreset ap = areaPresets.get(i);
+                sb.append(ap.getName()).append(ap.isProtected() ? "[P]" : "");
+            }
+        }
+        if (activeAreaTask != null) {
+            sb.append(" | Area task: ").append(activeAreaTask.getShortTaskTitle())
+              .append(" (").append(activeAreaTask.getStatus().name()).append(")");
+        }
+        if (!areaTaskQueue.isEmpty()) {
+            sb.append(" | Queued area tasks: ").append(areaTaskQueue.size());
+        }
         if (!promises.isEmpty()) {
             sb.append(" | Promise: ").append(promises.get(promises.size() - 1));
         }
         if (!recentMistakes.isEmpty()) {
             sb.append(" | Lesson: ").append(recentMistakes.get(recentMistakes.size() - 1));
         }
+        if (combatExperience.getTotalAttacks() > 0 || combatExperience.getTotalClutchesSaved() > 0) {
+            sb.append(" | Combat: ").append(combatExperience.toCompactSummary());
+        }
+        if (escapeActive) {
+            sb.append(" | Escaping pit (").append(escapeStrategy).append(" -> Y=").append(escapeGoalY).append(")");
+        }
+        sb.append(" | TPA: ").append(tpaEnabled ? "ON" : "OFF");
+        if (!pendingTpaDirection.isEmpty()) {
+            sb.append(" (pending ").append(pendingTpaDirection).append(")");
+        }
+        if (lastKnownOwnerPos != null) {
+            sb.append(" | Last owner pos: ").append(lastKnownOwnerPos.toShortString())
+              .append(" [").append(lastKnownOwnerDim).append("]");
+        }
+        if (!sharedObjectiveTitle.isEmpty()) {
+            sb.append(" | Shared objective: ").append(sharedObjectiveTitle)
+              .append(" (").append(sharedObjectiveDoneCount).append("/").append(sharedObjectiveSteps.size()).append(")");
+        }
+        sb.append(" | Brain2: ").append(com.zainai.brain.ZainBrainCore.buildPromptContext(this));
         return sb.toString();
     }
 
@@ -705,6 +1213,7 @@ public final class ZainSavedData extends SavedData {
     public void removeStorageAt(BlockPos pos) {
         if (pos == null) return;
         boolean changed = storageSummaries.remove(pos.asLong()) != null;
+        changed |= storageItemCounts.remove(pos.asLong()) != null;
         java.util.Iterator<Map.Entry<String, List<BlockPos>>> it = storageLocationsMulti.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<String, List<BlockPos>> e = it.next();
@@ -719,8 +1228,51 @@ public final class ZainSavedData extends SavedData {
             }
         }
         changed |= storageLocations.entrySet().removeIf(e -> e.getValue().equals(pos));
-        if (changed) setDirty();
+        if (changed) {
+            storageDirty = true;
+            setDirty();
+        }
     }
+
+    public void recordStorageItemCounts(BlockPos pos, Map<String, Integer> counts) {
+        if (pos == null) return;
+        if (counts == null || counts.isEmpty()) {
+            storageItemCounts.remove(pos.asLong());
+        } else {
+            storageItemCounts.put(pos.asLong(), new LinkedHashMap<>(counts));
+        }
+        setDirty();
+    }
+
+    public Map<String, Integer> getStorageItemCounts(BlockPos pos) {
+        if (pos == null) return Collections.emptyMap();
+        Map<String, Integer> map = storageItemCounts.get(pos.asLong());
+        return map == null ? Collections.emptyMap() : Collections.unmodifiableMap(map);
+    }
+
+    public Map<Long, Map<String, Integer>> getAllStorageItemCounts() {
+        return Collections.unmodifiableMap(storageItemCounts);
+    }
+
+    public java.util.Set<BlockPos> getAllUniqueIndexedChests() {
+        java.util.Set<BlockPos> unique = new java.util.LinkedHashSet<>();
+        for (List<BlockPos> list : storageLocationsMulti.values()) {
+            unique.addAll(list);
+        }
+        unique.addAll(storageLocations.values());
+        for (Long l : storageItemCounts.keySet()) {
+            unique.add(BlockPos.of(l));
+        }
+        return unique;
+    }
+
+    public boolean isStorageDirty() { return storageDirty; }
+    public void markStorageDirty() { this.storageDirty = true; }
+    public void markStorageAudited(long nowMs) {
+        this.storageDirty = false;
+        this.lastStorageAuditMs = nowMs;
+    }
+    public long getLastStorageAuditMs() { return lastStorageAuditMs; }
 
     // ---- Dynamic Daily Routine Persistence ----
 
@@ -1201,6 +1753,74 @@ public final class ZainSavedData extends SavedData {
         setDirty();
     }
 
+    // ---- Chat Verbosity, Progression & Gear Share Mode Preferences ----
+
+    public String getChatVerbosity() {
+        String raw = (chatVerbosity == null || chatVerbosity.isBlank())
+            ? com.zainai.config.ZainConfig.COMMON.chatVerbosity.get()
+            : chatVerbosity;
+        return normalizeChatVerbosity(raw);
+    }
+
+    public void setChatVerbosity(String mode) {
+        this.chatVerbosity = normalizeChatVerbosity(mode);
+        setDirty();
+    }
+
+    public static String normalizeChatVerbosity(String raw) {
+        if (raw == null) return "balanced";
+        return switch (raw.trim().toLowerCase()) {
+            case "quiet", "low" -> "quiet";
+            case "expressive", "high", "chatty" -> "expressive";
+            case "minimal", "silent", "critical" -> "minimal";
+            default -> "balanced";
+        };
+    }
+
+    public String getProgressionMode() {
+        String raw = (progressionMode == null || progressionMode.isBlank())
+            ? com.zainai.config.ZainConfig.COMMON.progressionMode.get()
+            : progressionMode;
+        return normalizeProgressionMode(raw);
+    }
+
+    public void setProgressionMode(String mode) {
+        this.progressionMode = normalizeProgressionMode(mode);
+        setDirty();
+    }
+
+    public static String normalizeProgressionMode(String raw) {
+        if (raw == null) return "ask";
+        return switch (raw.trim().toLowerCase()) {
+            case "auto", "autonomous", "full" -> "auto";
+            case "command", "manual", "cmd" -> "command";
+            case "overworld", "ow", "stay" -> "overworld";
+            default -> "ask";
+        };
+    }
+
+    public String getGearShareMode() {
+        String raw = (gearShareMode == null || gearShareMode.isBlank())
+            ? com.zainai.config.ZainConfig.COMMON.gearShareMode.get()
+            : gearShareMode;
+        return normalizeGearShareMode(raw);
+    }
+
+    public void setGearShareMode(String mode) {
+        this.gearShareMode = normalizeGearShareMode(mode);
+        setDirty();
+    }
+
+    public static String normalizeGearShareMode(String raw) {
+        if (raw == null) return "upgrade_and_share";
+        return switch (raw.trim().toLowerCase()) {
+            case "ask_rare", "ask" -> "ask_rare";
+            case "spare_player", "share", "match" -> "spare_player";
+            case "player_first", "save", "player" -> "player_first";
+            default -> "upgrade_and_share";
+        };
+    }
+
     @Override
     public CompoundTag save(CompoundTag tag) {
         if (companionUuid != null) tag.putUUID("CompanionUuid", companionUuid);
@@ -1332,6 +1952,36 @@ public final class ZainSavedData extends SavedData {
         for (Map.Entry<Long, String> e : storageSummaries.entrySet()) storeSumTag.putString(Long.toString(e.getKey()), e.getValue());
         tag.put("StorageSummaries", storeSumTag);
 
+        CompoundTag storeCountsTag = new CompoundTag();
+        for (Map.Entry<Long, Map<String, Integer>> e : storageItemCounts.entrySet()) {
+            CompoundTag itemTag = new CompoundTag();
+            for (Map.Entry<String, Integer> ie : e.getValue().entrySet()) {
+                itemTag.putInt(ie.getKey(), ie.getValue());
+            }
+            storeCountsTag.put(Long.toString(e.getKey()), itemTag);
+        }
+        tag.put("StorageItemCounts", storeCountsTag);
+
+        ListTag protList = new ListTag();
+        for (ProtectedStructure s : protectedStructures) {
+            CompoundTag st = new CompoundTag();
+            st.putString("Id", s.id);
+            st.putString("Name", s.name);
+            st.putString("Type", s.structureType);
+            st.putString("Dim", s.dimensionId);
+            st.putLong("Min", s.minPos.asLong());
+            st.putLong("Max", s.maxPos.asLong());
+            st.putInt("FoundationY", s.foundationY);
+            st.putBoolean("Completed", s.completed);
+            st.putBoolean("Protected", s.protectedFlag);
+            long[] blockArr = new long[s.placedBlocks.size()];
+            int idx = 0;
+            for (Long bp : s.placedBlocks) blockArr[idx++] = bp;
+            st.putLongArray("Blocks", blockArr);
+            protList.add(st);
+        }
+        tag.put("ProtectedStructures", protList);
+
         CompoundTag routineTag = new CompoundTag();
         for (Map.Entry<String, Long> e : routineLastDoneTick.entrySet()) routineTag.putLong(e.getKey(), e.getValue());
         tag.put("RoutineLastDone", routineTag);
@@ -1367,7 +2017,143 @@ public final class ZainSavedData extends SavedData {
         tag.putString("PendingPermKey", pendingPermissionKey);
         tag.putString("PendingPermDesc", pendingPermissionDesc);
         tag.putBoolean("Day1000ReportSent", day1000ReportSent);
+        if (!areaSelections.isEmpty()) {
+            ListTag selList = new ListTag();
+            for (Map.Entry<UUID, com.zainai.area.AreaSelection> e : areaSelections.entrySet()) {
+                if (e.getValue() == null || !e.getValue().hasAnyPos()) continue;
+                CompoundTag st = e.getValue().toTag();
+                st.putUUID("Player", e.getKey());
+                selList.add(st);
+            }
+            tag.put("AreaSelections", selList);
+        }
+        if (!activeAreaPresetNames.isEmpty()) {
+            ListTag apList = new ListTag();
+            for (Map.Entry<UUID, String> e : activeAreaPresetNames.entrySet()) {
+                if (e.getValue() == null || e.getValue().isBlank()) continue;
+                CompoundTag at = new CompoundTag();
+                at.putUUID("Player", e.getKey());
+                at.putString("Name", e.getValue());
+                apList.add(at);
+            }
+            tag.put("ActiveAreaPresetNames", apList);
+        }
+        if (!areaPresets.isEmpty()) {
+            ListTag presetList = new ListTag();
+            for (com.zainai.area.SavedAreaPreset p : areaPresets) {
+                presetList.add(p.toTag());
+            }
+            tag.put("AreaPresets", presetList);
+        }
+        if (activeAreaTask != null) {
+            tag.put("ActiveAreaTask", activeAreaTask.toTag());
+        }
+        if (!areaUndoHistory.isEmpty()) {
+            ListTag undoList = new ListTag();
+            for (com.zainai.area.AreaUndoRecord r : areaUndoHistory) {
+                undoList.add(r.toTag());
+            }
+            tag.put("AreaUndoHistory", undoList);
+        }
+        if (!areaTaskQueue.isEmpty()) {
+            ListTag qList = new ListTag();
+            for (com.zainai.area.AreaTask qt : areaTaskQueue) {
+                qList.add(qt.toTag());
+            }
+            tag.put("AreaTaskQueue", qList);
+        }
+        if (areaClipboard != null && !areaClipboard.isEmpty()) {
+            tag.put("AreaClipboard", areaClipboard.toTag());
+        }
+        tag.put("CombatExperience", combatExperience.toTag());
+        tag.putBoolean("EscapeActive", escapeActive);
+        tag.putString("EscapeStrategy", escapeStrategy == null ? "NONE" : escapeStrategy);
+        if (escapeOriginPos != null) tag.putLong("EscapeOriginPos", escapeOriginPos.asLong());
+        tag.putInt("EscapeGoalY", escapeGoalY);
+        tag.putString("EscapeDir", escapeDirection == null ? "NORTH" : escapeDirection);
+        tag.putString("EscapeResumeState", escapeResumeState == null ? "FOLLOW" : escapeResumeState);
+        tag.putString("EscapeResumeTask", escapeResumeTask == null ? "" : escapeResumeTask);
+        tag.putInt("EscapeBlocksUsed", escapeBlocksUsed);
+        tag.putInt("EscapeFailures", escapeFailures);
+        tag.putString("LastEscapeSummary", lastEscapeSummary == null ? "" : lastEscapeSummary);
+        if (!trapAvoidSpots.isEmpty()) {
+            long[] trapArr = new long[trapAvoidSpots.size()];
+            for (int i = 0; i < trapAvoidSpots.size(); i++) trapArr[i] = trapAvoidSpots.get(i).asLong();
+            tag.putLongArray("TrapAvoidSpots", trapArr);
+        }
+        if (zainTabUuid != null) tag.putUUID("ZainTabUuid", zainTabUuid);
+        tag.putString("ZainDisplayName", sanitizeTabName(zainDisplayName));
+        tag.putBoolean("TpaEnabled", tpaEnabled);
+        tag.putBoolean("AutoAcceptTpa", autoAcceptTpa);
+        if (lastKnownOwnerPos != null) tag.putLong("LastKnownOwnerPos", lastKnownOwnerPos.asLong());
+        tag.putString("LastKnownOwnerDim", lastKnownOwnerDim == null ? "minecraft:overworld" : lastKnownOwnerDim);
+        tag.putString("TpaPreTaskState", tpaPreTaskState == null ? "" : tpaPreTaskState);
+        tag.putString("TpaPreTaskLabel", tpaPreTaskLabel == null ? "" : tpaPreTaskLabel);
+        tag.putLong("LastZainAutoTpaMs", lastZainAutoTpaMs);
+        tag.putLong("LastOwnerTpaRequestMs", lastOwnerTpaRequestMs);
+        tag.putLong("LastZainTpaRequestMs", lastZainTpaRequestMs);
+        tag.putString("PendingTpaDir", pendingTpaDirection == null ? "" : pendingTpaDirection);
+        if (pendingTpaRequesterUuid != null) tag.putUUID("PendingTpaReqUuid", pendingTpaRequesterUuid);
+        tag.putString("PendingTpaReqName", pendingTpaRequesterName == null ? "" : pendingTpaRequesterName);
+        tag.putString("PendingTpaTargetDim", pendingTpaTargetDim == null ? "minecraft:overworld" : pendingTpaTargetDim);
+        if (pendingTpaTargetPos != null) tag.putLong("PendingTpaTargetPos", pendingTpaTargetPos.asLong());
+        tag.putLong("PendingTpaExpiresMs", pendingTpaExpiresMs);
+        tag.putString("SharedObjTitle", sharedObjectiveTitle == null ? "" : sharedObjectiveTitle);
+        tag.putInt("SharedObjDone", sharedObjectiveDoneCount);
+        ListTag objStepList = new ListTag();
+        for (String step : sharedObjectiveSteps) {
+            CompoundTag st = new CompoundTag();
+            st.putString("Text", step);
+            objStepList.add(st);
+        }
+        tag.put("SharedObjSteps", objStepList);
+        tag.putString("LastDecisionReason", lastDecisionReason == null ? "" : lastDecisionReason);
         tag.putLong("LastProactiveNoteMs", lastProactiveNoteMs);
+
+        // ZAIN BRAIN 2.0 Persistence
+        tag.putString("B2Personality", personalityProfile == null ? "" : personalityProfile);
+        tag.putBoolean("B2Paused", autonomyPaused);
+        if (personalHomePos != null) {
+            tag.putLong("B2PersonalHomePos", personalHomePos.asLong());
+            tag.putString("B2PersonalHomeDim", personalHomeDim == null ? "minecraft:overworld" : personalHomeDim);
+        }
+        tag.putInt("B2TaskDone", completedTaskCount);
+        tag.putInt("B2TaskFail", failedTaskCount);
+        tag.putInt("B2TaskSeq", nextTaskSeq);
+        tag.putLong("B2LastGoalDay", lastAutonomousGoalDay);
+
+        ListTag wpList = new ListTag();
+        for (com.zainai.brain.ZainBrainCore.NamedLocation wp : waypoints) wpList.add(wp.toTag());
+        tag.put("B2Waypoints", wpList);
+
+        ListTag journalList = new ListTag();
+        for (com.zainai.brain.ZainBrainCore.JournalEntry je : adventureJournal) journalList.add(je.toTag());
+        tag.put("B2Journal", journalList);
+
+        ListTag taskList = new ListTag();
+        for (com.zainai.brain.ZainBrainCore.BrainTask bt : brainTasks) taskList.add(bt.toTag());
+        tag.put("B2Tasks", taskList);
+
+        ListTag dangerList = new ListTag();
+        for (com.zainai.brain.ZainBrainCore.NamedLocation dl : dangerLocations) dangerList.add(dl.toTag());
+        tag.put("B2Dangers", dangerList);
+
+        // EXPANSION 3.0 Save
+        tag.put("E3Expedition", expeditionState.toTag());
+        tag.put("E3Death", detailedDeathRecord.toTag());
+        tag.putInt("E3Trades", totalTradesCompleted);
+        tag.putString("E3LastTrade", lastTradeSummary == null ? "" : lastTradeSummary);
+        CompoundTag portalTag = new CompoundTag();
+        for (Map.Entry<String, BlockPos> pe : portalPositions.entrySet()) {
+            portalTag.putLong(pe.getKey(), pe.getValue().asLong());
+        }
+        tag.put("E3Portals", portalTag);
+        ListTag treasureList = new ListTag();
+        for (com.zainai.expansion.ZainTreasureHunter.TreasureSite ts : treasureSites) treasureList.add(ts.toTag());
+        tag.put("E3Treasure", treasureList);
+        ListTag teamList = new ListTag();
+        for (com.zainai.expansion.ZainMultiplayerTeamManager.TeamMember tm : teamMembers) teamList.add(tm.toTag());
+        tag.put("E3Team", teamList);
 
         tag.putInt("LifeEnergy", energy);
         tag.putString("PersonalityStyle", personalityStyle);
@@ -1463,6 +2249,9 @@ public final class ZainSavedData extends SavedData {
         tag.putInt("IndependentDoneCount", independentCompletedCount);
         tag.putString("IndependentAiNote", getIndependentAiNote());
         tag.putLong("LastIndependentAiPlanMs", lastIndependentAiPlanMs);
+        if (chatVerbosity != null && !chatVerbosity.isBlank()) tag.putString("ChatVerbosity", chatVerbosity);
+        if (progressionMode != null && !progressionMode.isBlank()) tag.putString("ProgressionMode", progressionMode);
+        if (gearShareMode != null && !gearShareMode.isBlank()) tag.putString("GearShareMode", gearShareMode);
         return tag;
     }
 
@@ -1605,6 +2394,43 @@ public final class ZainSavedData extends SavedData {
                 } catch (NumberFormatException ignored) {}
             }
         }
+        if (tag.contains("StorageItemCounts", Tag.TAG_COMPOUND)) {
+            CompoundTag storeCountsTag = tag.getCompound("StorageItemCounts");
+            for (String key : storeCountsTag.getAllKeys()) {
+                try {
+                    long posLong = Long.parseLong(key);
+                    CompoundTag itemTag = storeCountsTag.getCompound(key);
+                    Map<String, Integer> map = new LinkedHashMap<>();
+                    for (String itemId : itemTag.getAllKeys()) {
+                        int val = itemTag.getInt(itemId);
+                        if (val > 0) map.put(itemId, val);
+                    }
+                    if (!map.isEmpty()) data.storageItemCounts.put(posLong, map);
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        if (tag.contains("ProtectedStructures", Tag.TAG_LIST)) {
+            ListTag protList = tag.getList("ProtectedStructures", Tag.TAG_COMPOUND);
+            for (int i = 0; i < protList.size(); i++) {
+                CompoundTag st = protList.getCompound(i);
+                ProtectedStructure ps = new ProtectedStructure(
+                    st.getString("Id"),
+                    st.getString("Name"),
+                    st.getString("Type"),
+                    st.getString("Dim"),
+                    BlockPos.of(st.getLong("Min")),
+                    BlockPos.of(st.getLong("Max")),
+                    st.getInt("FoundationY"),
+                    st.getBoolean("Completed"),
+                    !st.contains("Protected") || st.getBoolean("Protected")
+                );
+                for (long bp : st.getLongArray("Blocks")) {
+                    ps.placedBlocks.add(bp);
+                    if (ps.protectedFlag) data.permanentPlacedBlocks.add(bp);
+                }
+                data.protectedStructures.add(ps);
+            }
+        }
         if (tag.contains("RoutineLastDone", Tag.TAG_COMPOUND)) {
             CompoundTag routineTag = tag.getCompound("RoutineLastDone");
             for (String key : routineTag.getAllKeys()) data.routineLastDoneTick.put(key, routineTag.getLong(key));
@@ -1731,6 +2557,614 @@ public final class ZainSavedData extends SavedData {
         if (tag.contains("IndependentDoneCount")) data.independentCompletedCount = Math.max(0, tag.getInt("IndependentDoneCount"));
         if (tag.contains("IndependentAiNote")) data.independentAiNote = tag.getString("IndependentAiNote");
         if (tag.contains("LastIndependentAiPlanMs")) data.lastIndependentAiPlanMs = tag.getLong("LastIndependentAiPlanMs");
+        if (tag.contains("ChatVerbosity")) data.chatVerbosity = normalizeChatVerbosity(tag.getString("ChatVerbosity"));
+        if (tag.contains("ProgressionMode")) data.progressionMode = normalizeProgressionMode(tag.getString("ProgressionMode"));
+        if (tag.contains("GearShareMode")) data.gearShareMode = normalizeGearShareMode(tag.getString("GearShareMode"));
+        if (tag.contains("AreaSelections", Tag.TAG_LIST)) {
+            ListTag selList = tag.getList("AreaSelections", Tag.TAG_COMPOUND);
+            for (int i = 0; i < selList.size(); i++) {
+                CompoundTag st = selList.getCompound(i);
+                if (!st.hasUUID("Player")) continue;
+                UUID pid = st.getUUID("Player");
+                com.zainai.area.AreaSelection sel = com.zainai.area.AreaSelection.fromTag(st);
+                if (sel != null) data.areaSelections.put(pid, sel);
+            }
+        }
+        if (tag.contains("ActiveAreaPresetNames", Tag.TAG_LIST)) {
+            ListTag apList = tag.getList("ActiveAreaPresetNames", Tag.TAG_COMPOUND);
+            for (int i = 0; i < apList.size(); i++) {
+                CompoundTag at = apList.getCompound(i);
+                if (!at.hasUUID("Player")) continue;
+                String nm = at.getString("Name");
+                if (!nm.isBlank()) data.activeAreaPresetNames.put(at.getUUID("Player"), nm);
+            }
+        }
+        if (tag.contains("AreaPresets", Tag.TAG_LIST)) {
+            ListTag presetList = tag.getList("AreaPresets", Tag.TAG_COMPOUND);
+            for (int i = 0; i < presetList.size(); i++) {
+                com.zainai.area.SavedAreaPreset p = com.zainai.area.SavedAreaPreset.fromTag(presetList.getCompound(i));
+                if (p != null) data.areaPresets.add(p);
+            }
+        }
+        if (tag.contains("ActiveAreaTask", Tag.TAG_COMPOUND)) {
+            data.activeAreaTask = com.zainai.area.AreaTask.fromTag(tag.getCompound("ActiveAreaTask"));
+        }
+        if (tag.contains("AreaUndoHistory", Tag.TAG_LIST)) {
+            ListTag undoList = tag.getList("AreaUndoHistory", Tag.TAG_COMPOUND);
+            for (int i = 0; i < undoList.size(); i++) {
+                com.zainai.area.AreaUndoRecord r = com.zainai.area.AreaUndoRecord.fromTag(undoList.getCompound(i));
+                if (r != null) data.areaUndoHistory.add(r);
+            }
+        }
+        if (tag.contains("AreaTaskQueue", Tag.TAG_LIST)) {
+            ListTag qList = tag.getList("AreaTaskQueue", Tag.TAG_COMPOUND);
+            for (int i = 0; i < qList.size(); i++) {
+                com.zainai.area.AreaTask qt = com.zainai.area.AreaTask.fromTag(qList.getCompound(i));
+                if (qt != null) data.areaTaskQueue.add(qt);
+            }
+        }
+        if (tag.contains("AreaClipboard", Tag.TAG_COMPOUND)) {
+            data.areaClipboard = com.zainai.area.AreaClipboard.fromTag(tag.getCompound("AreaClipboard"));
+        }
+        if (tag.contains("CombatExperience", Tag.TAG_COMPOUND)) {
+            data.combatExperience.fromTag(tag.getCompound("CombatExperience"));
+        }
+        data.escapeActive = tag.getBoolean("EscapeActive");
+        if (tag.contains("EscapeStrategy")) data.escapeStrategy = tag.getString("EscapeStrategy");
+        if (tag.contains("EscapeOriginPos")) data.escapeOriginPos = BlockPos.of(tag.getLong("EscapeOriginPos"));
+        data.escapeGoalY = tag.getInt("EscapeGoalY");
+        if (tag.contains("EscapeDir")) data.escapeDirection = tag.getString("EscapeDir");
+        if (tag.contains("EscapeResumeState")) data.escapeResumeState = tag.getString("EscapeResumeState");
+        if (tag.contains("EscapeResumeTask")) data.escapeResumeTask = tag.getString("EscapeResumeTask");
+        data.escapeBlocksUsed = Math.max(0, tag.getInt("EscapeBlocksUsed"));
+        data.escapeFailures = Math.max(0, tag.getInt("EscapeFailures"));
+        if (tag.contains("LastEscapeSummary")) data.lastEscapeSummary = tag.getString("LastEscapeSummary");
+        if (tag.contains("TrapAvoidSpots")) {
+            for (long l : tag.getLongArray("TrapAvoidSpots")) {
+                data.trapAvoidSpots.add(BlockPos.of(l));
+            }
+        }
+        if (tag.hasUUID("ZainTabUuid")) data.zainTabUuid = tag.getUUID("ZainTabUuid");
+        if (tag.contains("ZainDisplayName")) data.zainDisplayName = sanitizeTabName(tag.getString("ZainDisplayName"));
+        if (tag.contains("TpaEnabled")) data.tpaEnabled = tag.getBoolean("TpaEnabled");
+        if (tag.contains("AutoAcceptTpa")) data.autoAcceptTpa = tag.getBoolean("AutoAcceptTpa");
+        if (tag.contains("LastKnownOwnerPos")) data.lastKnownOwnerPos = BlockPos.of(tag.getLong("LastKnownOwnerPos"));
+        if (tag.contains("LastKnownOwnerDim")) data.lastKnownOwnerDim = tag.getString("LastKnownOwnerDim");
+        if (tag.contains("TpaPreTaskState")) data.tpaPreTaskState = tag.getString("TpaPreTaskState");
+        if (tag.contains("TpaPreTaskLabel")) data.tpaPreTaskLabel = tag.getString("TpaPreTaskLabel");
+        if (tag.contains("LastZainAutoTpaMs")) data.lastZainAutoTpaMs = tag.getLong("LastZainAutoTpaMs");
+        if (tag.contains("LastOwnerTpaRequestMs")) data.lastOwnerTpaRequestMs = tag.getLong("LastOwnerTpaRequestMs");
+        if (tag.contains("LastZainTpaRequestMs")) data.lastZainTpaRequestMs = tag.getLong("LastZainTpaRequestMs");
+        if (tag.contains("PendingTpaDir")) data.pendingTpaDirection = tag.getString("PendingTpaDir");
+        if (tag.hasUUID("PendingTpaReqUuid")) data.pendingTpaRequesterUuid = tag.getUUID("PendingTpaReqUuid");
+        if (tag.contains("PendingTpaReqName")) data.pendingTpaRequesterName = tag.getString("PendingTpaReqName");
+        if (tag.contains("PendingTpaTargetDim")) data.pendingTpaTargetDim = tag.getString("PendingTpaTargetDim");
+        if (tag.contains("PendingTpaTargetPos")) data.pendingTpaTargetPos = BlockPos.of(tag.getLong("PendingTpaTargetPos"));
+        if (tag.contains("PendingTpaExpiresMs")) data.pendingTpaExpiresMs = tag.getLong("PendingTpaExpiresMs");
+        if (tag.contains("SharedObjTitle")) data.sharedObjectiveTitle = tag.getString("SharedObjTitle");
+        data.sharedObjectiveDoneCount = Math.max(0, tag.getInt("SharedObjDone"));
+        if (tag.contains("SharedObjSteps", Tag.TAG_LIST)) {
+            ListTag objList = tag.getList("SharedObjSteps", Tag.TAG_COMPOUND);
+            for (int i = 0; i < objList.size(); i++) {
+                String txt = objList.getCompound(i).getString("Text");
+                if (!txt.isBlank()) data.sharedObjectiveSteps.add(txt);
+            }
+        }
+        if (tag.contains("LastDecisionReason")) data.lastDecisionReason = tag.getString("LastDecisionReason");
+
+        // ZAIN BRAIN 2.0 Load
+        if (tag.contains("B2Personality")) data.personalityProfile = tag.getString("B2Personality");
+        if (tag.contains("B2Paused")) data.autonomyPaused = tag.getBoolean("B2Paused");
+        if (tag.contains("B2PersonalHomePos")) {
+            data.personalHomePos = BlockPos.of(tag.getLong("B2PersonalHomePos"));
+            data.personalHomeDim = tag.contains("B2PersonalHomeDim") ? tag.getString("B2PersonalHomeDim") : "minecraft:overworld";
+        }
+        data.completedTaskCount = Math.max(0, tag.getInt("B2TaskDone"));
+        data.failedTaskCount = Math.max(0, tag.getInt("B2TaskFail"));
+        data.nextTaskSeq = Math.max(1, tag.getInt("B2TaskSeq"));
+        data.lastAutonomousGoalDay = Math.max(0L, tag.getLong("B2LastGoalDay"));
+
+        if (tag.contains("B2Waypoints", Tag.TAG_LIST)) {
+            ListTag wpList = tag.getList("B2Waypoints", Tag.TAG_COMPOUND);
+            for (int i = 0; i < wpList.size() && data.waypoints.size() < MAX_WAYPOINTS; i++) {
+                data.waypoints.add(com.zainai.brain.ZainBrainCore.NamedLocation.fromTag(wpList.getCompound(i)));
+            }
+        }
+        if (tag.contains("B2Journal", Tag.TAG_LIST)) {
+            ListTag jList = tag.getList("B2Journal", Tag.TAG_COMPOUND);
+            for (int i = 0; i < jList.size() && data.adventureJournal.size() < MAX_JOURNAL_ENTRIES; i++) {
+                data.adventureJournal.add(com.zainai.brain.ZainBrainCore.JournalEntry.fromTag(jList.getCompound(i)));
+            }
+        }
+        if (tag.contains("B2Tasks", Tag.TAG_LIST)) {
+            ListTag tList = tag.getList("B2Tasks", Tag.TAG_COMPOUND);
+            for (int i = 0; i < tList.size() && data.brainTasks.size() < MAX_BRAIN_TASKS; i++) {
+                data.brainTasks.add(com.zainai.brain.ZainBrainCore.BrainTask.fromTag(tList.getCompound(i)));
+            }
+        }
+        if (tag.contains("B2Dangers", Tag.TAG_LIST)) {
+            ListTag dList = tag.getList("B2Dangers", Tag.TAG_COMPOUND);
+            for (int i = 0; i < dList.size() && data.dangerLocations.size() < MAX_DANGER_LOCATIONS; i++) {
+                data.dangerLocations.add(com.zainai.brain.ZainBrainCore.NamedLocation.fromTag(dList.getCompound(i)));
+            }
+        }
+
+        // EXPANSION 3.0 Load
+        if (tag.contains("E3Expedition", Tag.TAG_COMPOUND)) {
+            data.expeditionState = com.zainai.expansion.ZainExpeditionManager.ExpeditionState.fromTag(tag.getCompound("E3Expedition"));
+        }
+        if (tag.contains("E3Death", Tag.TAG_COMPOUND)) {
+            data.detailedDeathRecord = com.zainai.expansion.ZainDeathRecoveryManager.DeathRecord.fromTag(tag.getCompound("E3Death"));
+        }
+        data.totalTradesCompleted = Math.max(0, tag.getInt("E3Trades"));
+        if (tag.contains("E3LastTrade")) data.lastTradeSummary = tag.getString("E3LastTrade");
+        if (tag.contains("E3Portals", Tag.TAG_COMPOUND)) {
+            CompoundTag pt = tag.getCompound("E3Portals");
+            for (String k : pt.getAllKeys()) {
+                data.portalPositions.put(k, BlockPos.of(pt.getLong(k)));
+            }
+        }
+        if (tag.contains("E3Treasure", Tag.TAG_LIST)) {
+            ListTag tsList = tag.getList("E3Treasure", Tag.TAG_COMPOUND);
+            for (int i = 0; i < tsList.size() && data.treasureSites.size() < MAX_TREASURE_SITES; i++) {
+                data.treasureSites.add(com.zainai.expansion.ZainTreasureHunter.TreasureSite.fromTag(tsList.getCompound(i)));
+            }
+        }
+        if (tag.contains("E3Team", Tag.TAG_LIST)) {
+            ListTag tmList = tag.getList("E3Team", Tag.TAG_COMPOUND);
+            for (int i = 0; i < tmList.size() && data.teamMembers.size() < MAX_TEAM_MEMBERS; i++) {
+                data.teamMembers.add(com.zainai.expansion.ZainMultiplayerTeamManager.TeamMember.fromTag(tmList.getCompound(i)));
+            }
+        }
         return data;
+    }
+
+    public com.zainai.entity.ai.CombatExperienceMemory getCombatExperience() {
+        return combatExperience;
+    }
+
+    // ---- Persistent Fall Recovery & Pit-Avoidance Helpers ----
+
+    public boolean isEscapeActive() { return escapeActive; }
+    public String getEscapeStrategy() { return escapeStrategy; }
+    public BlockPos getEscapeOriginPos() { return escapeOriginPos; }
+    public int getEscapeGoalY() { return escapeGoalY; }
+    public String getEscapeDirection() { return escapeDirection; }
+    public String getEscapeResumeState() { return escapeResumeState; }
+    public String getEscapeResumeTask() { return escapeResumeTask; }
+    public int getEscapeBlocksUsed() { return escapeBlocksUsed; }
+    public int getEscapeFailures() { return escapeFailures; }
+    public String getLastEscapeSummary() { return lastEscapeSummary; }
+    public List<BlockPos> getTrapAvoidSpots() { return Collections.unmodifiableList(trapAvoidSpots); }
+
+    public void beginEscape(String strategy, BlockPos origin, int goalY, String dir, String resumeState, String resumeTask) {
+        this.escapeActive = true;
+        this.escapeStrategy = strategy == null ? "NONE" : strategy;
+        this.escapeOriginPos = origin == null ? null : origin.immutable();
+        this.escapeGoalY = goalY;
+        this.escapeDirection = dir == null ? "NORTH" : dir;
+        if (resumeState != null && !resumeState.isBlank()) this.escapeResumeState = resumeState;
+        if (resumeTask != null && !resumeTask.isBlank()) this.escapeResumeTask = resumeTask;
+        this.escapeBlocksUsed = 0;
+        this.escapeFailures = 0;
+        setDirty();
+    }
+
+    public void updateEscapeProgress(String strategy, String dir, int goalY, int addedBlocks, int failures) {
+        if (strategy != null && !strategy.isBlank()) this.escapeStrategy = strategy;
+        if (dir != null && !dir.isBlank()) this.escapeDirection = dir;
+        this.escapeGoalY = goalY;
+        this.escapeBlocksUsed = Math.max(0, this.escapeBlocksUsed + addedBlocks);
+        this.escapeFailures = Math.max(0, failures);
+        setDirty();
+    }
+
+    public void finishEscape(String summary) {
+        this.escapeActive = false;
+        this.escapeStrategy = "NONE";
+        this.escapeFailures = 0;
+        this.lastEscapeSummary = summary == null ? "" : summary;
+        setDirty();
+    }
+
+    public void recordTrapAvoidSpot(BlockPos pos) {
+        if (pos == null) return;
+        for (BlockPos existing : trapAvoidSpots) {
+            if (existing.distSqr(pos) < 36.0D) return; // within 6 blocks already remembered
+        }
+        trapAvoidSpots.add(pos.immutable());
+        while (trapAvoidSpots.size() > MAX_TRAP_AVOID_SPOTS) {
+            trapAvoidSpots.remove(0);
+        }
+        setDirty();
+    }
+
+    public boolean isNearTrapAvoidSpot(BlockPos pos, double radius) {
+        if (pos == null) return false;
+        double rSq = radius * radius;
+        for (BlockPos t : trapAvoidSpots) {
+            if (t.distSqr(pos) <= rSq) return true;
+        }
+        return false;
+    }
+
+    public void clearEscapeState() {
+        this.escapeActive = false;
+        this.escapeStrategy = "NONE";
+        this.escapeOriginPos = null;
+        this.escapeGoalY = 0;
+        this.escapeBlocksUsed = 0;
+        this.escapeFailures = 0;
+        this.lastEscapeSummary = "cleared";
+        setDirty();
+    }
+
+    // ---- Persistent TAB Identity & Two-Way TPA Helpers ----
+
+    public static String sanitizeTabName(String raw) {
+        if (raw == null) return "Zain";
+        String cleaned = raw.trim().replaceAll("[^A-Za-z0-9_]", "");
+        if (cleaned.isEmpty()) return "Zain";
+        return cleaned.length() > 16 ? cleaned.substring(0, 16) : cleaned;
+    }
+
+    public UUID getOrCreateZainTabUuid() {
+        if (zainTabUuid == null) {
+            // Deterministic offline-style UUID namespace (never collides with Mojang v4 account UUIDs)
+            zainTabUuid = UUID.nameUUIDFromBytes("zainai:companion:tab_identity".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            setDirty();
+        }
+        return zainTabUuid;
+    }
+
+    public String getZainDisplayName() {
+        return sanitizeTabName(zainDisplayName);
+    }
+
+    public void setZainDisplayName(String name) {
+        String safe = sanitizeTabName(name);
+        if (!safe.equals(this.zainDisplayName)) {
+            this.zainDisplayName = safe;
+            setDirty();
+        }
+    }
+
+    public boolean isTpaEnabled() { return tpaEnabled; }
+    public void setTpaEnabled(boolean enabled) {
+        this.tpaEnabled = enabled;
+        setDirty();
+    }
+
+    public boolean isAutoAcceptTpa() { return autoAcceptTpa; }
+    public void setAutoAcceptTpa(boolean enabled) {
+        this.autoAcceptTpa = enabled;
+        setDirty();
+    }
+
+    public BlockPos getLastKnownOwnerPos() { return lastKnownOwnerPos; }
+    public String getLastKnownOwnerDim() { return lastKnownOwnerDim == null ? "minecraft:overworld" : lastKnownOwnerDim; }
+    public void updateLastKnownOwnerLocation(BlockPos pos, String dimId) {
+        if (pos == null) return;
+        String safeDim = (dimId == null || dimId.isBlank()) ? "minecraft:overworld" : dimId;
+        if (lastKnownOwnerPos == null || !safeDim.equals(lastKnownOwnerDim) || lastKnownOwnerPos.distSqr(pos) >= 9.0D) {
+            this.lastKnownOwnerPos = pos.immutable();
+            this.lastKnownOwnerDim = safeDim;
+            setDirty();
+        }
+    }
+
+    public String getTpaPreTaskState() { return tpaPreTaskState == null ? "" : tpaPreTaskState; }
+    public String getTpaPreTaskLabel() { return tpaPreTaskLabel == null ? "" : tpaPreTaskLabel; }
+    public void saveTpaPreTask(String stateName, String taskLabel) {
+        this.tpaPreTaskState = stateName == null ? "" : stateName;
+        this.tpaPreTaskLabel = taskLabel == null ? "" : taskLabel;
+        setDirty();
+    }
+    public void clearTpaPreTask() {
+        if (!tpaPreTaskState.isEmpty() || !tpaPreTaskLabel.isEmpty()) {
+            this.tpaPreTaskState = "";
+            this.tpaPreTaskLabel = "";
+            setDirty();
+        }
+    }
+
+    public long getLastZainAutoTpaMs() { return lastZainAutoTpaMs; }
+    public void setLastZainAutoTpaMs(long ms) { this.lastZainAutoTpaMs = ms; setDirty(); }
+
+    public long getLastOwnerTpaRequestMs() { return lastOwnerTpaRequestMs; }
+    public void setLastOwnerTpaRequestMs(long ms) { this.lastOwnerTpaRequestMs = ms; setDirty(); }
+
+    public long getLastZainTpaRequestMs() { return lastZainTpaRequestMs; }
+    public void setLastZainTpaRequestMs(long ms) { this.lastZainTpaRequestMs = ms; setDirty(); }
+
+    public String getPendingTpaDirection() { return pendingTpaDirection == null ? "" : pendingTpaDirection; }
+    public UUID getPendingTpaRequesterUuid() { return pendingTpaRequesterUuid; }
+    public String getPendingTpaRequesterName() { return pendingTpaRequesterName == null ? "" : pendingTpaRequesterName; }
+    public String getPendingTpaTargetDim() { return pendingTpaTargetDim == null ? "minecraft:overworld" : pendingTpaTargetDim; }
+    public BlockPos getPendingTpaTargetPos() { return pendingTpaTargetPos; }
+    public long getPendingTpaExpiresMs() { return pendingTpaExpiresMs; }
+
+    public void setPendingTpa(String direction, UUID requesterUuid, String requesterName, String targetDim, BlockPos targetPos, long expiresMs) {
+        this.pendingTpaDirection = direction == null ? "" : direction;
+        this.pendingTpaRequesterUuid = requesterUuid;
+        this.pendingTpaRequesterName = requesterName == null ? "" : requesterName;
+        this.pendingTpaTargetDim = (targetDim == null || targetDim.isBlank()) ? "minecraft:overworld" : targetDim;
+        this.pendingTpaTargetPos = targetPos == null ? null : targetPos.immutable();
+        this.pendingTpaExpiresMs = expiresMs;
+        setDirty();
+    }
+
+    public void clearPendingTpa() {
+        if (!pendingTpaDirection.isEmpty() || pendingTpaRequesterUuid != null || pendingTpaTargetPos != null) {
+            this.pendingTpaDirection = "";
+            this.pendingTpaRequesterUuid = null;
+            this.pendingTpaRequesterName = "";
+            this.pendingTpaTargetPos = null;
+            this.pendingTpaExpiresMs = 0L;
+            setDirty();
+        }
+    }
+
+    // ---- Shared Team Objectives & Learning Reset Helpers ----
+
+    public int clearRecentMistakes() {
+        int n = recentMistakes.size();
+        if (n > 0) {
+            recentMistakes.clear();
+            setDirty();
+        }
+        return n;
+    }
+
+    public String getSharedObjectiveTitle() { return sharedObjectiveTitle == null ? "" : sharedObjectiveTitle; }
+    public List<String> getSharedObjectiveSteps() { return Collections.unmodifiableList(sharedObjectiveSteps); }
+    public int getSharedObjectiveDoneCount() { return sharedObjectiveDoneCount; }
+    public String getLastDecisionReason() { return lastDecisionReason == null ? "" : lastDecisionReason; }
+
+    public void setLastDecisionReason(String reason) {
+        String safe = reason == null ? "" : reason.trim();
+        if (!safe.equals(this.lastDecisionReason)) {
+            this.lastDecisionReason = safe.length() > 180 ? safe.substring(0, 180) : safe;
+            setDirty();
+        }
+    }
+
+    public void setSharedObjective(String title, List<String> steps) {
+        this.sharedObjectiveTitle = title == null ? "" : title.trim();
+        this.sharedObjectiveSteps.clear();
+        if (steps != null) {
+            for (String s : steps) {
+                if (s != null && !s.isBlank() && this.sharedObjectiveSteps.size() < 8) {
+                    this.sharedObjectiveSteps.add(s.trim());
+                }
+            }
+        }
+        this.sharedObjectiveDoneCount = 0;
+        if (!this.sharedObjectiveTitle.isEmpty()) {
+            recordSharedProject(this.sharedObjectiveTitle);
+        }
+        setDirty();
+    }
+
+    public boolean advanceSharedObjectiveStep() {
+        if (sharedObjectiveTitle.isEmpty() || sharedObjectiveSteps.isEmpty()) return false;
+        if (sharedObjectiveDoneCount < sharedObjectiveSteps.size()) {
+            sharedObjectiveDoneCount++;
+            setDirty();
+            return true;
+        }
+        return false;
+    }
+
+    public void clearSharedObjective() {
+        if (!sharedObjectiveTitle.isEmpty() || !sharedObjectiveSteps.isEmpty() || sharedObjectiveDoneCount > 0) {
+            this.sharedObjectiveTitle = "";
+            this.sharedObjectiveSteps.clear();
+            this.sharedObjectiveDoneCount = 0;
+            setDirty();
+        }
+    }
+
+    // ---- ZAIN BRAIN 2.0 Persistence Helpers ----
+
+    public String getPersonalityProfile() { return personalityProfile == null ? "" : personalityProfile; }
+    public void setPersonalityProfile(String profile) {
+        this.personalityProfile = profile == null ? "" : profile.trim().toLowerCase(java.util.Locale.ROOT);
+        setDirty();
+    }
+
+    public boolean isAutonomyPaused() { return autonomyPaused; }
+    public void setAutonomyPaused(boolean paused) {
+        if (this.autonomyPaused != paused) {
+            this.autonomyPaused = paused;
+            setDirty();
+        }
+    }
+
+    public BlockPos getPersonalHomePos() { return personalHomePos; }
+    public String getPersonalHomeDim() { return personalHomeDim == null ? "minecraft:overworld" : personalHomeDim; }
+    public void setPersonalHome(BlockPos pos, String dimId) {
+        this.personalHomePos = pos == null ? null : pos.immutable();
+        this.personalHomeDim = dimId == null || dimId.isBlank() ? "minecraft:overworld" : dimId;
+        setDirty();
+    }
+
+    public com.zainai.area.SavedAreaPreset isPositionInProtectedArea(String dimId, BlockPos pos) {
+        if (pos == null) return null;
+        for (com.zainai.area.SavedAreaPreset p : areaPresets) {
+            if (p.isProtected() && p.contains(dimId, pos)) return p;
+        }
+        return null;
+    }
+
+    public List<com.zainai.brain.ZainBrainCore.NamedLocation> getWaypoints() {
+        return Collections.unmodifiableList(waypoints);
+    }
+
+    public void addWaypoint(com.zainai.brain.ZainBrainCore.NamedLocation wp) {
+        if (wp == null || wp.name().isBlank()) return;
+        waypoints.removeIf(existing -> existing.name().equalsIgnoreCase(wp.name()));
+        waypoints.add(wp);
+        while (waypoints.size() > MAX_WAYPOINTS) waypoints.remove(0);
+        setDirty();
+    }
+
+    public boolean removeWaypoint(String name) {
+        if (name == null || name.isBlank()) return false;
+        boolean removed = waypoints.removeIf(w -> w.name().equalsIgnoreCase(name.trim()));
+        if (removed) setDirty();
+        return removed;
+    }
+
+    public com.zainai.brain.ZainBrainCore.NamedLocation findWaypoint(String name) {
+        if (name == null || name.isBlank()) return null;
+        String q = name.trim().toLowerCase(java.util.Locale.ROOT);
+        for (com.zainai.brain.ZainBrainCore.NamedLocation wp : waypoints) {
+            if (wp.name().equalsIgnoreCase(q)) return wp;
+        }
+        for (com.zainai.brain.ZainBrainCore.NamedLocation wp : waypoints) {
+            if (wp.name().toLowerCase(java.util.Locale.ROOT).contains(q)) return wp;
+        }
+        return null;
+    }
+
+    public List<com.zainai.brain.ZainBrainCore.JournalEntry> getAdventureJournal() {
+        return Collections.unmodifiableList(adventureJournal);
+    }
+
+    public void addJournalEntry(com.zainai.brain.ZainBrainCore.JournalEntry entry) {
+        if (entry == null || entry.text().isBlank()) return;
+        if (!adventureJournal.isEmpty()) {
+            com.zainai.brain.ZainBrainCore.JournalEntry last = adventureJournal.get(adventureJournal.size() - 1);
+            if (last.type() == entry.type() && last.text().equalsIgnoreCase(entry.text())) return;
+        }
+        adventureJournal.add(entry);
+        while (adventureJournal.size() > MAX_JOURNAL_ENTRIES) adventureJournal.remove(0);
+        setDirty();
+    }
+
+    public List<com.zainai.brain.ZainBrainCore.NamedLocation> getDangerLocations() {
+        return Collections.unmodifiableList(dangerLocations);
+    }
+
+    public void recordDangerLocation(String name, String dimId, BlockPos pos, long worldDay) {
+        if (pos == null) return;
+        for (com.zainai.brain.ZainBrainCore.NamedLocation d : dangerLocations) {
+            if (d.dimensionId().equals(dimId) && d.pos().distSqr(pos) <= 100.0) return;
+        }
+        dangerLocations.add(new com.zainai.brain.ZainBrainCore.NamedLocation(
+            name == null || name.isBlank() ? "hazard" : name, "DANGER", dimId, pos.immutable(), true, worldDay
+        ));
+        while (dangerLocations.size() > MAX_DANGER_LOCATIONS) dangerLocations.remove(0);
+        setDirty();
+    }
+
+    public List<com.zainai.brain.ZainBrainCore.BrainTask> getBrainTasks() {
+        return Collections.unmodifiableList(brainTasks);
+    }
+
+    public String allocateNextTaskId() {
+        String id = "T" + nextTaskSeq++;
+        setDirty();
+        return id;
+    }
+
+    public void upsertBrainTask(com.zainai.brain.ZainBrainCore.BrainTask task) {
+        if (task == null) return;
+        brainTasks.removeIf(t -> t.id.equalsIgnoreCase(task.id));
+        brainTasks.add(task);
+        if (brainTasks.size() > MAX_BRAIN_TASKS) {
+            // Evict oldest completed/failed task first; fallback to oldest entry
+            int removeIdx = -1;
+            for (int i = 0; i < brainTasks.size(); i++) {
+                var st = brainTasks.get(i).status;
+                if (st == com.zainai.brain.ZainBrainCore.TaskState.COMPLETED
+                    || st == com.zainai.brain.ZainBrainCore.TaskState.FAILED) {
+                    removeIdx = i;
+                    break;
+                }
+            }
+            brainTasks.remove(removeIdx >= 0 ? removeIdx : 0);
+        }
+        setDirty();
+    }
+
+    public int getCompletedTaskCount() { return completedTaskCount; }
+    public void incrementCompletedTaskCount() { this.completedTaskCount++; setDirty(); }
+    public int getFailedTaskCount() { return failedTaskCount; }
+    public void incrementFailedTaskCount() { this.failedTaskCount++; setDirty(); }
+    public long getLastAutonomousGoalDay() { return lastAutonomousGoalDay; }
+    public void setLastAutonomousGoalDay(long day) {
+        if (day > this.lastAutonomousGoalDay) {
+            this.lastAutonomousGoalDay = day;
+            setDirty();
+        }
+    }
+
+    // ---- EXPANSION 3.0 Persistence Helpers ----
+
+    public com.zainai.expansion.ZainExpeditionManager.ExpeditionState getExpeditionState() {
+        return expeditionState;
+    }
+
+    public com.zainai.expansion.ZainDeathRecoveryManager.DeathRecord getDetailedDeathRecord() {
+        return detailedDeathRecord;
+    }
+
+    public BlockPos getPortalPos(String dimId) {
+        return portalPositions.get(dimId == null ? "minecraft:overworld" : dimId);
+    }
+
+    public void setPortalPos(String dimId, BlockPos pos) {
+        if (pos == null) return;
+        portalPositions.put(dimId == null || dimId.isBlank() ? "minecraft:overworld" : dimId, pos.immutable());
+        setDirty();
+    }
+
+    public List<com.zainai.expansion.ZainTreasureHunter.TreasureSite> getTreasureSites() {
+        return Collections.unmodifiableList(treasureSites);
+    }
+
+    public void recordTreasureSite(com.zainai.expansion.ZainTreasureHunter.TreasureSite site) {
+        if (site == null) return;
+        treasureSites.removeIf(s -> s.dimensionId().equals(site.dimensionId()) && s.pos().distSqr(site.pos()) <= 64.0);
+        treasureSites.add(site);
+        while (treasureSites.size() > MAX_TREASURE_SITES) treasureSites.remove(0);
+        setDirty();
+    }
+
+    public List<com.zainai.expansion.ZainMultiplayerTeamManager.TeamMember> getTeamMembers() {
+        return Collections.unmodifiableList(teamMembers);
+    }
+
+    public com.zainai.expansion.ZainMultiplayerTeamManager.TeamMember findTeamMember(String name) {
+        if (name == null) return null;
+        for (com.zainai.expansion.ZainMultiplayerTeamManager.TeamMember m : teamMembers) {
+            if (m.playerName.equalsIgnoreCase(name.trim())) return m;
+        }
+        return null;
+    }
+
+    public void upsertTeamMember(com.zainai.expansion.ZainMultiplayerTeamManager.TeamMember member) {
+        if (member == null || member.playerName.isBlank()) return;
+        teamMembers.removeIf(m -> m.playerName.equalsIgnoreCase(member.playerName));
+        teamMembers.add(member);
+        while (teamMembers.size() > MAX_TEAM_MEMBERS) teamMembers.remove(0);
+        setDirty();
+    }
+
+    public boolean removeTeamMember(String name) {
+        if (name == null) return false;
+        boolean rem = teamMembers.removeIf(m -> m.playerName.equalsIgnoreCase(name.trim()));
+        if (rem) setDirty();
+        return rem;
+    }
+
+    public int getTotalTradesCompleted() { return totalTradesCompleted; }
+    public String getLastTradeSummary() { return lastTradeSummary == null ? "" : lastTradeSummary; }
+    public void recordTradeCompleted(String itemName, int count) {
+        this.totalTradesCompleted++;
+        this.lastTradeSummary = count + "x " + (itemName == null ? "item" : itemName);
+        setDirty();
     }
 }

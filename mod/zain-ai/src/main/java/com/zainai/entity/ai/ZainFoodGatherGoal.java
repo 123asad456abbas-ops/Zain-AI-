@@ -109,7 +109,7 @@ public class ZainFoodGatherGoal extends Goal {
                 );
                 if (!drops.isEmpty()) {
                     ItemEntity nearest = drops.get(0);
-                    zain.getNavigation().moveTo(nearest, 1.22D);
+                    zain.getNavigation().moveTo(nearest, 1.28D);
                     zain.setCurrentTask("Picking up gathered food");
                     return;
                 }
@@ -120,7 +120,7 @@ public class ZainFoodGatherGoal extends Goal {
 
         // Phase 2: acquire a food source if none is selected
         if (cropTarget == null && (huntTarget == null || !huntTarget.isAlive())) {
-            scanCooldown = 80;
+            scanCooldown = 30;
             cropTarget = findNearbyFoodCrop(sl, zain.blockPosition());
             if (cropTarget != null) {
                 zain.setCurrentTask("Foraging crops for food");
@@ -149,6 +149,10 @@ public class ZainFoodGatherGoal extends Goal {
 
         // Phase 3: harvest mature crop or sweet berry bush with real world drops
         if (cropTarget != null) {
+            if (!sl.hasChunkAt(cropTarget)) {
+                cropTarget = null;
+                return;
+            }
             BlockState st = sl.getBlockState(cropTarget);
             if (!isFoodPlant(st)) {
                 cropTarget = null;
@@ -157,8 +161,8 @@ public class ZainFoodGatherGoal extends Goal {
             double distSq = zain.distanceToSqr(cropTarget.getX() + 0.5, cropTarget.getY() + 0.5, cropTarget.getZ() + 0.5);
             zain.getLookControl().setLookAt(cropTarget.getX() + 0.5, cropTarget.getY() + 0.5, cropTarget.getZ() + 0.5);
             if (distSq > 6.25) {
-                zain.getNavigation().moveTo(cropTarget.getX() + 0.5, cropTarget.getY(), cropTarget.getZ() + 0.5, 1.15D);
-                if (++travelTicks > 180) {
+                zain.getNavigation().moveTo(cropTarget.getX() + 0.5, cropTarget.getY(), cropTarget.getZ() + 0.5, 1.24D);
+                if (++travelTicks > 140) {
                     cropTarget = null;
                     travelTicks = 0;
                 }
@@ -192,15 +196,16 @@ public class ZainFoodGatherGoal extends Goal {
             ZainInventoryManager.equipBestCombatWeapon(zain, huntTarget);
             zain.getLookControl().setLookAt(huntTarget, 30.0F, 30.0F);
             double dist = zain.distanceTo(huntTarget);
-            zain.getNavigation().moveTo(huntTarget, 1.25D);
+            zain.getNavigation().moveTo(huntTarget, 1.32D);
             zain.setSprinting(dist > 4.0);
             if (dist <= 3.0 && attackCooldown <= 0) {
                 zain.swing(InteractionHand.MAIN_HAND);
                 zain.doHurtTarget(huntTarget);
-                attackCooldown = 16;
+                attackCooldown = zain.getMainHandItem().getItem() instanceof net.minecraft.world.item.SwordItem ? 12
+                    : zain.getMainHandItem().getItem() instanceof net.minecraft.world.item.AxeItem ? 22 : 14;
                 if (!huntTarget.isAlive()) {
                     dropPickupPos = huntTarget.blockPosition().immutable();
-                    pickupWaitTicks = 55;
+                    pickupWaitTicks = 30;
                     huntTarget = null;
                     zain.setSprinting(false);
                     zain.awardSkillXp(SkillType.SURVIVAL, 12, "hunted food");

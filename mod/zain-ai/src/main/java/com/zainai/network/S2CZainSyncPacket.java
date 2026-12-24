@@ -1,7 +1,6 @@
 package com.zainai.network;
 
 import com.zainai.building.BuildPlan;
-import com.zainai.client.ClientPacketHandler;
 import com.zainai.data.MemoryEntry;
 import com.zainai.data.SkillSet;
 import com.zainai.data.ZainSavedData;
@@ -50,6 +49,11 @@ public final class S2CZainSyncPacket {
     public final int ownerDeathZ;
     public final String ownerDeathDimension;
     public final String playstylePreset;
+    public final String activeJobsSummary;
+    public final boolean independentMode;
+    public final String chatVerbosity;
+    public final String progressionMode;
+    public final String gearShareMode;
 
     public S2CZainSyncPacket(
         ZainState state,
@@ -78,7 +82,12 @@ public final class S2CZainSyncPacket {
         int ownerDeathY,
         int ownerDeathZ,
         String ownerDeathDimension,
-        String playstylePreset
+        String playstylePreset,
+        String activeJobsSummary,
+        boolean independentMode,
+        String chatVerbosity,
+        String progressionMode,
+        String gearShareMode
     ) {
         this.state = state;
         this.mood = mood;
@@ -107,6 +116,11 @@ public final class S2CZainSyncPacket {
         this.ownerDeathZ = ownerDeathZ;
         this.ownerDeathDimension = ownerDeathDimension == null || ownerDeathDimension.isBlank() ? "minecraft:overworld" : ownerDeathDimension;
         this.playstylePreset = playstylePreset == null || playstylePreset.isBlank() ? "balanced" : playstylePreset;
+        this.activeJobsSummary = activeJobsSummary == null ? "" : activeJobsSummary;
+        this.independentMode = independentMode;
+        this.chatVerbosity = chatVerbosity == null || chatVerbosity.isBlank() ? "balanced" : chatVerbosity;
+        this.progressionMode = progressionMode == null || progressionMode.isBlank() ? "ask" : progressionMode;
+        this.gearShareMode = gearShareMode == null || gearShareMode.isBlank() ? "upgrade_and_share" : gearShareMode;
     }
 
     public static S2CZainSyncPacket fromEntity(ZainEntity zain, ZainSavedData data) {
@@ -144,7 +158,12 @@ public final class S2CZainSyncPacket {
             hasDeath ? deathPos.getY() : 0,
             hasDeath ? deathPos.getZ() : 0,
             data.getOwnerDeathDimension(),
-            data.getPlaystylePreset()
+            data.getPlaystylePreset(),
+            zain.level() instanceof net.minecraft.server.level.ServerLevel sl ? zain.buildActiveJobsSummary(sl) : "",
+            data.isIndependentMode(),
+            data.getChatVerbosity(),
+            data.getProgressionMode(),
+            data.getGearShareMode()
         );
     }
 
@@ -180,6 +199,11 @@ public final class S2CZainSyncPacket {
         buf.writeVarInt(msg.ownerDeathZ);
         buf.writeUtf(msg.ownerDeathDimension, 64);
         buf.writeUtf(msg.playstylePreset, 24);
+        buf.writeUtf(msg.activeJobsSummary, 128);
+        buf.writeBoolean(msg.independentMode);
+        buf.writeUtf(msg.chatVerbosity, 24);
+        buf.writeUtf(msg.progressionMode, 24);
+        buf.writeUtf(msg.gearShareMode, 32);
     }
 
     public static S2CZainSyncPacket decode(FriendlyByteBuf buf) {
@@ -193,16 +217,16 @@ public final class S2CZainSyncPacket {
         int friendship = buf.readVarInt();
         SkillSet skills = new SkillSet();
         skills.decode(buf);
-        int memCount = buf.readVarInt();
+        int memCount = Math.max(0, Math.min(64, buf.readVarInt()));
         List<MemoryEntry> memories = new ArrayList<>(memCount);
         for (int i = 0; i < memCount; i++) memories.add(MemoryEntry.decode(buf));
         String inv = buf.readUtf(256);
         BuildPlan plan = buf.readBoolean() ? BuildPlan.decodePreview(buf) : null;
-        int goalCount = buf.readVarInt();
+        int goalCount = Math.max(0, Math.min(64, buf.readVarInt()));
         List<String> goals = new ArrayList<>(goalCount);
         for (int i = 0; i < goalCount; i++) goals.add(buf.readUtf(128));
         String lang = buf.readUtf(32);
-        int lmCount = buf.readVarInt();
+        int lmCount = Math.max(0, Math.min(128, buf.readVarInt()));
         List<String> landmarks = new ArrayList<>(lmCount);
         for (int i = 0; i < lmCount; i++) landmarks.add(buf.readUtf(96));
         boolean hasLoc = buf.readBoolean();
@@ -217,15 +241,23 @@ public final class S2CZainSyncPacket {
         int dz = buf.readVarInt();
         String dDim = buf.readUtf(64);
         String preset = buf.readUtf(24);
+        String activeJobs = buf.readUtf(128);
+        boolean indMode = buf.readBoolean();
+        String chatVerb = buf.readUtf(24);
+        String progMode = buf.readUtf(24);
+        String gearMode = buf.readUtf(32);
         return new S2CZainSyncPacket(
             state, mood, auto, task, hp, maxHp, food, friendship, skills, memories, inv, plan, goals, lang, landmarks,
-            hasLoc, zx, zy, zz, zDim, zId, hasDeath, dx, dy, dz, dDim, preset
+            hasLoc, zx, zy, zz, zDim, zId, hasDeath, dx, dy, dz, dDim, preset, activeJobs,
+            indMode, chatVerb, progMode, gearMode
         );
     }
 
     public static void handle(S2CZainSyncPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
         NetworkEvent.Context ctx = ctxSupplier.get();
-        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientPacketHandler.handleSync(msg)));
+        ctx.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () ->
+            com.zainai.client.ClientPacketHandler.handleSync(msg)
+        ));
         ctx.setPacketHandled(true);
     }
 }

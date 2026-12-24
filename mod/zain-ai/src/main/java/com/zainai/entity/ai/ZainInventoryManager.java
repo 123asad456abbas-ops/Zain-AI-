@@ -14,6 +14,7 @@ import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.BowItem;
+import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.HoeItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -22,6 +23,10 @@ import net.minecraft.world.item.PickaxeItem;
 import net.minecraft.world.item.ShieldItem;
 import net.minecraft.world.item.ShovelItem;
 import net.minecraft.world.item.SwordItem;
+import net.minecraft.world.item.TridentItem;
+import net.minecraft.world.item.alchemy.PotionUtils;
+import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.registries.ForgeRegistries;
 
@@ -72,6 +77,15 @@ public final class ZainInventoryManager {
         for (int i = 0; i < inv.getContainerSize(); i++) {
             ItemStack st = inv.getItem(i);
             if (st.is(item)) total += st.getCount();
+        }
+        return total;
+    }
+
+    public static int countAllItems(SimpleContainer inv) {
+        int total = 0;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty()) total += st.getCount();
         }
         return total;
     }
@@ -142,7 +156,11 @@ public final class ZainInventoryManager {
             || item instanceof HoeItem
             || item instanceof SwordItem
             || item instanceof BowItem
-            || item instanceof ShieldItem;
+            || item instanceof CrossbowItem
+            || item instanceof TridentItem
+            || item instanceof ShieldItem
+            || MinecraftGameKnowledge.isMaceItem(stack)
+            || MinecraftGameKnowledge.isSpearItem(stack);
     }
 
     public static int findFoodSlot(SimpleContainer inv, boolean emergency) {
@@ -176,12 +194,32 @@ public final class ZainInventoryManager {
      */
     public static float getCombatWeaponScore(ItemStack st, LivingEntity target) {
         if (st == null || st.isEmpty()) return 0f;
+        // Preserve nearly-broken gear in combat if config is enabled
+        boolean protectLowDur = com.zainai.config.ZainConfig.COMMON.preserveLowDurabilityGear.get();
+        if (protectLowDur && MinecraftGameKnowledge.isAlmostBroken(st, 3)) {
+            return 0.25f;
+        }
         boolean targetBlocking = target != null && target.isBlocking();
+        float enchBonus = target != null ? MinecraftGameKnowledge.getEnchantmentDamageBonus(st, target) : 0f;
+        float fireBonus = MinecraftGameKnowledge.getFireAspectLevel(st) * 1.5f;
+        float kbBonus = MinecraftGameKnowledge.getKnockbackLevel(st) * 0.6f;
+        float bonus = enchBonus * 2.0f + fireBonus + kbBonus;
+
+        // Optional modded/backport mace wins when Zain is actively high in the air falling!
+        if (MinecraftGameKnowledge.isMaceItem(st)) {
+            return 18.0f + bonus;
+        }
         if (st.getItem() instanceof AxeItem axe) {
-            return (targetBlocking ? 40.0f : 10.0f) + axe.getAttackDamage();
+            return (targetBlocking ? 48.0f : 11.0f) + axe.getAttackDamage() + bonus;
         }
         if (st.getItem() instanceof SwordItem sword) {
-            return 25.0f + sword.getDamage();
+            return 25.0f + sword.getDamage() + bonus;
+        }
+        if (st.getItem() instanceof TridentItem) {
+            return 21.0f + bonus;
+        }
+        if (MinecraftGameKnowledge.isSpearItem(st)) {
+            return 20.0f + bonus;
         }
         if (st.getItem() instanceof PickaxeItem pick) {
             return 2.0f + pick.getAttackDamage();
@@ -197,10 +235,13 @@ public final class ZainInventoryManager {
      */
     public static float getDirectWeaponAttackBonus(ItemStack st) {
         if (st == null || st.isEmpty()) return 0f;
+        if (MinecraftGameKnowledge.isMaceItem(st)) return 6.0f;
+        if (st.getItem() instanceof TridentItem) return 8.0f;
         if (st.getItem() instanceof SwordItem sword) return sword.getDamage() + 1.0f;
         if (st.getItem() instanceof AxeItem axe) return axe.getAttackDamage() + 1.0f;
         if (st.getItem() instanceof PickaxeItem pick) return pick.getAttackDamage() + 1.0f;
         if (st.getItem() instanceof ShovelItem shovel) return shovel.getAttackDamage() + 1.0f;
+        if (MinecraftGameKnowledge.isSpearItem(st)) return 6.0f;
         return 0f;
     }
 
@@ -317,15 +358,113 @@ public final class ZainInventoryManager {
 
     public static int findShieldSlot(SimpleContainer inv) {
         for (int i = 0; i < inv.getContainerSize(); i++) {
-            if (inv.getItem(i).getItem() instanceof ShieldItem) return i;
+            ItemStack st = inv.getItem(i);
+            if (st.getItem() instanceof ShieldItem && !MinecraftGameKnowledge.isAlmostBroken(st, 2)) return i;
         }
         return -1;
+    }
+
+    public static int findCrossbowSlot(SimpleContainer inv) {
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.getItem() instanceof CrossbowItem && !MinecraftGameKnowledge.isAlmostBroken(st, 2)) return i;
+        }
+        return -1;
+    }
+
+    public static boolean hasUsableCrossbow(ZainEntity zain) {
+        return zain != null && (zain.getMainHandItem().getItem() instanceof CrossbowItem
+            || findCrossbowSlot(zain.getBackpack()) >= 0);
+    }
+
+    public static boolean equipCrossbowIfAvailable(ZainEntity zain) {
+        if (zain.getMainHandItem().getItem() instanceof CrossbowItem) return true;
+        SimpleContainer inv = zain.getBackpack();
+        int slot = findCrossbowSlot(inv);
+        if (slot < 0) return false;
+        swapMainHandSlot(zain, inv, slot);
+        return true;
+    }
+
+    public static int findTridentSlot(SimpleContainer inv) {
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.getItem() instanceof TridentItem && !MinecraftGameKnowledge.isAlmostBroken(st, 2)) return i;
+        }
+        return -1;
+    }
+
+    public static int findMaceSlot(SimpleContainer inv) {
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (MinecraftGameKnowledge.isMaceItem(st) && !MinecraftGameKnowledge.isAlmostBroken(st, 2)) return i;
+        }
+        return -1;
+    }
+
+    public static boolean equipMaceIfAvailable(ZainEntity zain) {
+        if (MinecraftGameKnowledge.isMaceItem(zain.getMainHandItem())) return true;
+        SimpleContainer inv = zain.getBackpack();
+        int slot = findMaceSlot(inv);
+        if (slot < 0) return false;
+        swapMainHandSlot(zain, inv, slot);
+        return true;
+    }
+
+    public static int findTotemSlot(SimpleContainer inv) {
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            if (inv.getItem(i).is(Items.TOTEM_OF_UNDYING)) return i;
+        }
+        return -1;
+    }
+
+    public static boolean equipEmergencyTotemOffhand(ZainEntity zain) {
+        if (zain.getOffhandItem().is(Items.TOTEM_OF_UNDYING)) return true;
+        SimpleContainer inv = zain.getBackpack();
+        int slot = findTotemSlot(inv);
+        if (slot < 0) return false;
+        ItemStack oldOff = zain.getOffhandItem().copy();
+        zain.setItemSlot(EquipmentSlot.OFFHAND, inv.getItem(slot).copy());
+        inv.setItem(slot, oldOff);
+        inv.setChanged();
+        return true;
+    }
+
+    /**
+     * Finds a real drinkable Healing or Regeneration potion inside Zain's backpack.
+     */
+    public static int findHealingPotionSlot(SimpleContainer inv) {
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.is(Items.POTION)) continue;
+            var pot = PotionUtils.getPotion(st);
+            if (pot == Potions.HEALING || pot == Potions.STRONG_HEALING
+                || pot == Potions.REGENERATION || pot == Potions.LONG_REGENERATION || pot == Potions.STRONG_REGENERATION) {
+                return i;
+            }
+            for (var eff : PotionUtils.getMobEffects(st)) {
+                if (eff.getEffect() == MobEffects.HEAL || eff.getEffect() == MobEffects.REGENERATION) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static void swapMainHandSlot(ZainEntity zain, SimpleContainer inv, int slot) {
+        ItemStack desired = inv.getItem(slot);
+        ItemStack old = zain.getMainHandItem().copy();
+        zain.setItemInHand(InteractionHand.MAIN_HAND, desired.copy());
+        inv.setItem(slot, old);
+        inv.setChanged();
     }
 
     private static float getArmorScore(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return -1f;
         if (stack.getItem() instanceof ArmorItem armor) {
-            return armor.getDefense() * 10f + armor.getToughness() * 2f;
+            float durPenalty = MinecraftGameKnowledge.isAlmostBroken(stack, 3) ? -25f : 0f;
+            float ench = MinecraftGameKnowledge.getArmorEnchantScore(stack) * 0.5f;
+            return armor.getDefense() * 10f + armor.getToughness() * 2f + ench + durPenalty;
         }
         return -1f;
     }
@@ -483,14 +622,28 @@ public final class ZainInventoryManager {
         SimpleContainer inv = zain.getBackpack();
         int movedStacks = 0;
         boolean anyChanged = false;
+        int chestTotalBefore = countTotalItemsInContainer(container);
 
         com.zainai.data.ZainSavedData economyData = com.zainai.data.ZainSavedData.get(sl);
+        int bestPickSlot = findBestPickaxeSlot(inv);
+        int bestAxeSlot = findBestAxeSlot(inv);
+        int bestShovelSlot = findBestShovelSlot(inv);
+        int bestWeaponSlotKeep = findBestWeaponSlot(inv);
         for (int i = 0; i < inv.getContainerSize(); i++) {
             ItemStack st = inv.getItem(i);
             if (st.isEmpty()) continue;
-            // Always keep food, torches, arrows, rare items, weapons, tools, armor, and BuildPlan/survival reserves
+            // Always keep food, torches, arrows, rare items, and BuildPlan/survival reserves
             if (st.isEdible() || st.is(Items.TORCH) || st.is(Items.ARROW) || isRareItem(st.getItem())) continue;
-            if (st.isDamageableItem() || isToolOrWeapon(st) || st.getItem() instanceof ArmorItem) continue;
+            // Keep one best backup of each tool/weapon kind; deposit extra spares/old tiers to base chests!
+            if (st.getItem() instanceof ArmorItem armor) {
+                float equippedScore = getArmorScore(zain.getItemBySlot(armor.getEquipmentSlot()));
+                if (equippedScore <= 0f || getArmorScore(st) > equippedScore) continue;
+            } else if (isToolOrWeapon(st)) {
+                boolean isBestBackup = i == bestPickSlot || i == bestAxeSlot || i == bestShovelSlot || i == bestWeaponSlotKeep;
+                if (isBestBackup) continue;
+            } else if (st.isDamageableItem()) {
+                continue;
+            }
             if (ZainEconomyManager.isReservedForBuildPlan(economyData, st)) continue;
             if (ZainEconomyManager.isProtectedReserve(zain, economyData, st)) continue;
             if (st.getCount() < minStackToDeposit) continue;
@@ -540,13 +693,25 @@ public final class ZainInventoryManager {
                 movedStacks++;
             }
         }
-        if (anyChanged) {
+        int chestTotalAfter = countTotalItemsInContainer(container);
+        boolean verifiedDeposit = chestTotalAfter > chestTotalBefore;
+        if (anyChanged || verifiedDeposit) {
             container.setChanged();
             inv.setChanged();
+            economyData.markStorageDirty();
         }
         ZainEconomyManager.indexContainer(sl, pos, container);
         ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, false);
-        return anyChanged ? Math.max(1, movedStacks) : 0;
+        return verifiedDeposit ? Math.max(1, movedStacks) : 0;
+    }
+
+    private static int countTotalItemsInContainer(Container container) {
+        int total = 0;
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack st = container.getItem(i);
+            if (!st.isEmpty()) total += st.getCount();
+        }
+        return total;
     }
 
     /**
@@ -637,6 +802,7 @@ public final class ZainInventoryManager {
         if (pulled > 0) {
             container.setChanged();
             inv.setChanged();
+            com.zainai.data.ZainSavedData.get(sl).markStorageDirty();
             equipAllBestGear(zain);
         }
         ZainEconomyManager.indexContainer(sl, pos, container);
@@ -674,6 +840,7 @@ public final class ZainInventoryManager {
         if (moved > 0) {
             container.setChanged();
             inv.setChanged();
+            com.zainai.data.ZainSavedData.get(sl).markStorageDirty();
         }
         ZainEconomyManager.indexContainer(sl, pos, container);
         ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, false);
@@ -710,6 +877,7 @@ public final class ZainInventoryManager {
         if (moved > 0) {
             container.setChanged();
             inv.setChanged();
+            com.zainai.data.ZainSavedData.get(sl).markStorageDirty();
         }
         ZainEconomyManager.indexContainer(sl, pos, container);
         ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, false);
