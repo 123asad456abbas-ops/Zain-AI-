@@ -314,7 +314,7 @@ public final class ZainTpaManager {
             zain.teleportTo(targetLevel, safe.getX() + 0.5D, safe.getY(), safe.getZ() + 0.5D,
                 Set.of(), player.getYRot(), 0.0F);
             zain.setOwner(player);
-            zain.setFallDistance(0.0F);
+            zain.resetFallDistance();
             zain.clearPendingTpaAfterArrival(targetLevel, data, prevState, prevTask);
             targetLevel.playSound(null, safe, SoundEvents.ENDERMAN_TELEPORT, SoundSource.PLAYERS, 0.6F, 1.0F);
             data.clearPendingTpa();
