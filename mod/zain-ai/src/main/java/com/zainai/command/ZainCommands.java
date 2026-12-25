@@ -1482,8 +1482,8 @@ public final class ZainCommands {
                 ServerPlayer player = ctx.getSource().getPlayerOrException();
                 ZainSavedData data = ZainSavedData.get(player.serverLevel());
                 String v = com.zainai.brain.ZainBrainCore.buildJournalSummary(data, com.zainai.brain.ZainBrainCore.JournalType.VILLAGE, 8);
-                String d = com.zainai.brain.ZainBrainCore.buildJournalSummary(data, com.zainai.brain.ZainBrainCore.JournalType.DISCOVERY, 8);
-                ctx.getSource().sendSuccess(() -> Component.literal("§a" + v + "\n" + d), false);
+                String discoveries = com.zainai.brain.ZainBrainCore.buildJournalSummary(data, com.zainai.brain.ZainBrainCore.JournalType.DISCOVERY, 8);
+                ctx.getSource().sendSuccess(() -> Component.literal("§a" + v + "\n" + discoveries), false);
                 return 1;
             }))
             .then(Commands.literal("locations").executes(ctx -> {

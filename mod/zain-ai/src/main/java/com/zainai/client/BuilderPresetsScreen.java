@@ -71,7 +71,8 @@ public class BuilderPresetsScreen extends Screen {
         return out;
     }
 
-    private void rebuildWidgets() {
+    @Override
+    protected void rebuildWidgets() {
         String prevSave = saveNameInput != null ? saveNameInput.getValue() : "";
         String prevRename = renameInput != null ? renameInput.getValue() : "";
         this.clearWidgets();
