@@ -1338,7 +1338,7 @@ public final class ZainUnifiedBrainEngine {
                 UnifiedTask task = newTask(
                     entityId, srvKey, dimId, goal.goalKey(), goal.label(),
                     TaskSource.COGNITIVE_GOAL, goal.kind(), goal.targetParam(), goal.targetCount(),
-                    prio, goal.missingPrerequisite(), execOwnerFor(goal.kind()), goal.label(),
+                    prio, goal.prerequisiteHint(), execOwnerFor(goal.kind()), goal.label(),
                     "verify:" + goal.goalKey(), goal.reason(), gameTime, DEFAULT_TIMEOUT_TICKS
                 );
                 authorizeAndActivate(ctx, task, execOwnerFor(goal.kind()), prio, gameTime, DEFAULT_TIMEOUT_TICKS);

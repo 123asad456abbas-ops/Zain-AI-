@@ -1361,7 +1361,7 @@ public final class ZainCognitiveEngine {
                 "survive:safety", "Stabilize survival (" + s.survival().primaryRisk() + ")",
                 ActionKind.EMERGENCY_SURVIVAL, s.survival().primaryRisk(), 1,
                 100, 100, 100, 10, 50, 0, 0, 0,
-                true, false, s.survival().reason(), ""));
+                true, false, s.survival().riskReason(), ""));
         }
 
         // 2. Owner low HP assist
@@ -1656,7 +1656,7 @@ public final class ZainCognitiveEngine {
         }
 
         // 14. Exploration scouting (influenced by weather, time, biome, personality)
-        if (!pendingApproval && !s.survival().needsHeal() && s.foodCount() >= minFood
+        if (!pendingApproval && !s.survival().needsEmergencyHeal() && s.foodCount() >= minFood
             && s.bestPickTier() >= 3 && s.armorDefense() >= 12
             && !isCoolingDownOrUnchanged(ws, data, "explore:scout", s, p, now)
             && !ZainBrainCore.isTaskDeclined(data, "Expedition: explore caves & landmarks")) {

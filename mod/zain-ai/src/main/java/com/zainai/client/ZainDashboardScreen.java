@@ -140,7 +140,6 @@ public class ZainDashboardScreen extends Screen {
         this.activeCategory = next;
         this.scrollOffset = 0;
         this.selectedWorldIdx = -1;
-        this.clearWidgets();
         rebuildWidgets();
     }
 
@@ -149,7 +148,9 @@ public class ZainDashboardScreen extends Screen {
         return snap != null && snap.canControl;
     }
 
-    private void rebuildWidgets() {
+    @Override
+    protected void rebuildWidgets() {
+        this.clearWidgets();
         // Header: Back & Refresh
         addRenderableWidget(Button.builder(Component.literal("Refresh"),
             b -> requestRefresh()).bounds(left + panelW - 96, top + 3, 48, 16).build());

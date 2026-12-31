@@ -73,7 +73,7 @@ public class ZainAreaWorkGoal extends Goal {
     public void start() {
         if (zain.level() instanceof ServerLevel sl) {
             AreaTask task = ZainSavedData.get(sl).getActiveAreaTask();
-            String label = task != null ? task.getType().name() : "area";
+            String label = task != null ? task.getTaskType().name() : "area";
             com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
                 zain.getUUID(), "area", 68, "area:" + label, label, "complete area task", sl.getGameTime(), 1200);
         }
