@@ -2,6 +2,7 @@ package com.zainai.client;
 
 import com.zainai.ai.GeminiApiKeyProvider;
 import com.zainai.ai.GeminiConnectionStatus;
+import com.zainai.data.SkillSet;
 import com.zainai.network.C2SDashboardActionPacket;
 import com.zainai.network.C2SRequestDashboardPacket;
 import com.zainai.network.ModNetwork;
@@ -107,6 +108,10 @@ public class ZainDashboardScreen extends Screen {
     private ItemStack hoveredStack = ItemStack.EMPTY;
     private Component hoveredCustomTip = null;
     private final List<Button> cmdQuickBtns = new ArrayList<>();
+    private boolean showDebugOverlay = false;
+    private Button debugToggleBtn;
+    private boolean overviewSkillsMode = false;
+    private Button overviewSkillsBtn;
 
     public ZainDashboardScreen(Screen parentScreen) {
         super(Component.literal("Zain AI Control Centre"));
@@ -151,7 +156,10 @@ public class ZainDashboardScreen extends Screen {
     @Override
     protected void rebuildWidgets() {
         this.clearWidgets();
-        // Header: Back & Refresh
+        // Header: Debug toggle, Refresh & Back
+        debugToggleBtn = Button.builder(Component.literal(showDebugOverlay ? "DBG*" : "DBG"),
+            b -> toggleDebugOverlay()).bounds(left + panelW - 128, top + 3, 28, 16).build();
+        addRenderableWidget(debugToggleBtn);
         addRenderableWidget(Button.builder(Component.literal("Refresh"),
             b -> requestRefresh()).bounds(left + panelW - 96, top + 3, 48, 16).build());
         addRenderableWidget(Button.builder(Component.literal("Back"),
@@ -177,6 +185,7 @@ public class ZainDashboardScreen extends Screen {
         }
 
         switch (activeCategory) {
+            case OVERVIEW -> buildOverviewWidgets();
             case TASKS -> buildTasksWidgets();
             case BUILDS -> buildBuildsWidgets();
             case WORLD -> buildWorldWidgets();
@@ -184,6 +193,18 @@ public class ZainDashboardScreen extends Screen {
             case CHAT_VOICE -> buildChatVoiceWidgets();
             default -> {}
         }
+    }
+
+    private void buildOverviewWidgets() {
+        overviewSkillsBtn = Button.builder(
+            Component.literal(overviewSkillsMode ? "Status" : "Skills"),
+            b -> {
+                overviewSkillsMode = !overviewSkillsMode;
+                if (overviewSkillsBtn != null) {
+                    overviewSkillsBtn.setMessage(Component.literal(overviewSkillsMode ? "Status" : "Skills"));
+                }
+            }).bounds(contentX + contentW - 56, contentY - 2, 56, 13).build();
+        addRenderableWidget(overviewSkillsBtn);
     }
 
     private void buildWorldWidgets() {
@@ -458,7 +479,7 @@ public class ZainDashboardScreen extends Screen {
         g.drawString(this.font, headerTitle, left + 25, top + 7, COL_TEXT, false);
 
         S2CDashboardDataPacket snap = ClientDashboardCache.snapshot;
-        int badgeMaxRight = left + panelW - 102;
+        int badgeMaxRight = left + panelW - 134;
         int titleRight = left + 25 + this.font.width(headerTitle) + 8;
         if (snap != null) {
             String badge = "D" + snap.worldDay + " | " + (snap.zainOnline ? "ONLINE" : "OFFLINE");
@@ -498,6 +519,10 @@ public class ZainDashboardScreen extends Screen {
 
         super.render(g, mouseX, mouseY, partialTick);
 
+        if (showDebugOverlay) {
+            renderDebugOverlay(g, snap);
+        }
+
         if (hoveredCustomTip != null) {
             g.renderTooltip(this.font, hoveredCustomTip, mouseX, mouseY);
         } else if (!hoveredStack.isEmpty()) {
@@ -505,8 +530,81 @@ public class ZainDashboardScreen extends Screen {
         }
     }
 
+    private void toggleDebugOverlay() {
+        this.showDebugOverlay = !this.showDebugOverlay;
+        if (this.debugToggleBtn != null) {
+            this.debugToggleBtn.setMessage(Component.literal(this.showDebugOverlay ? "DBG*" : "DBG"));
+        }
+    }
+
+    private void renderDebugOverlay(GuiGraphics g, S2CDashboardDataPacket snap) {
+        int ox = contentX;
+        int oy = contentY;
+        int ow = contentW;
+        int oh = contentH;
+
+        // High-contrast translucent dark backing with crisp pixel border inside content bounds
+        // (keeps header DBG/Refresh/Back and sidebar category buttons accessible).
+        g.fill(ox, oy, ox + ow, oy + oh, 0xF20A0E16);
+        g.fill(ox, oy, ox + ow, oy + 1, COL_ACCENT);
+        g.fill(ox, oy + oh - 1, ox + ow, oy + oh, COL_BORDER_HI);
+        g.fill(ox, oy, ox + 1, oy + oh, COL_ACCENT);
+        g.fill(ox + ow - 1, oy, ox + ow, oy + oh, COL_BORDER_HI);
+
+        int px = ox + 7;
+        int innerW = ow - 14;
+        int y = oy + 6;
+
+        String liveTag = (snap != null && snap.zainOnline) ? "LIVE" : "OFFLINE";
+        g.drawString(this.font, "AI DEBUG OVERLAY", px, y, COL_ACCENT, false);
+        String hint = liveTag + " [D/DBG]";
+        g.drawString(this.font, hint, ox + ow - 7 - this.font.width(hint), y,
+            (snap != null && snap.zainOnline) ? COL_GOLD : COL_RED, false);
+        y += 12;
+        g.fill(px, y - 2, ox + ow - 7, y - 1, 0xFF263042);
+
+        if (snap == null) {
+            g.drawString(this.font, "Waiting for server telemetry snapshot...", px, y + 6, COL_MUTED, false);
+            return;
+        }
+
+        // Section 1: Active AI Goal
+        int s1H = 50;
+        drawBlockPanel(g, px - 2, y, innerW + 4, s1H, 0xDD111827);
+        g.drawString(this.font, "ACTIVE AI GOAL", px + 3, y + 4, COL_GOLD, false);
+        g.drawString(this.font, trimToWidth("Goal: " + orUnknown(snap.debugActiveGoal), innerW - 4), px + 3, y + 15, COL_TEXT, false);
+        g.drawString(this.font, trimToWidth(orUnknown(snap.debugGoalMeta), innerW - 4), px + 3, y + 26, COL_BLUE, false);
+        drawWrapped(g, "Why: " + orUnknown(snap.debugLastDecision), px + 3, y + 37, innerW - 4, 1, COL_MUTED);
+        y += s1H + 4;
+
+        // Section 2: Pathfinding & Cached A* Heuristic
+        int s2H = 40;
+        drawBlockPanel(g, px - 2, y, innerW + 4, s2H, 0xDD111827);
+        g.drawString(this.font, "PATHFINDING & CACHED A*", px + 3, y + 4, COL_BLUE, false);
+        g.drawString(this.font, trimToWidth("Target: " + orUnknown(snap.debugPathTarget), innerW - 4), px + 3, y + 15, COL_TEXT, false);
+        g.drawString(this.font, trimToWidth(orUnknown(snap.debugPathStats), innerW - 4), px + 3, y + 26, COL_ACCENT, false);
+        y += s2H + 4;
+
+        // Section 3: Memory States
+        int s3H = Math.max(38, oh - (y - oy) - 5);
+        drawBlockPanel(g, px - 2, y, innerW + 4, s3H, 0xDD111827);
+        g.drawString(this.font, "MEMORY STATES", px + 3, y + 4, COL_ACCENT, false);
+        g.drawString(this.font, trimToWidth(orUnknown(snap.debugMemoryState), innerW - 4), px + 3, y + 15, COL_TEXT, false);
+        g.drawString(this.font, trimToWidth(orUnknown(snap.debugMemoryDetail), innerW - 4), px + 3, y + 26, COL_BLUE, false);
+        if (s3H >= 48) {
+            String runtime = "Pos: " + orUnknown(snap.zainCoords) + " [" + shortDim(snap.zainDim) + "]"
+                + " | Done:" + snap.completedTaskTotal + " Fail:" + snap.failedTaskTotal
+                + " | Auto:" + (snap.autonomyPaused ? "PAUSED" : (snap.autonomous ? "ON" : "OFF"));
+            g.drawString(this.font, trimToWidth(runtime, innerW - 4), px + 3, y + 37, COL_MUTED, false);
+        }
+    }
+
     // ---- 1. OVERVIEW ----
     private void renderOverview(GuiGraphics g, S2CDashboardDataPacket snap) {
+        if (overviewSkillsMode) {
+            renderOverviewSkills(g, snap);
+            return;
+        }
         g.drawString(this.font, "1. OVERVIEW", contentX, contentY, COL_ACCENT, false);
         Player p = this.minecraft != null ? this.minecraft.player : null;
         int y = contentY + 13;
@@ -542,6 +640,17 @@ public class ZainDashboardScreen extends Screen {
         int y2 = y + 93;
         drawBlockPanel(g, contentX, y2, contentW, 88, COL_CARD);
         g.drawString(this.font, "ZAIN AI STATUS", contentX + 7, y2 + 6, COL_BLUE, false);
+        if (snap != null && !snap.skills.isEmpty()) {
+            String miniSkills = String.format("Lv M:%d F:%d C:%d B:%d",
+                findSkillLevel(snap, "MINING"),
+                findSkillLevel(snap, "FARMING"),
+                findSkillLevel(snap, "COMBAT"),
+                findSkillLevel(snap, "BUILDING"));
+            int mw = this.font.width(miniSkills);
+            if (contentW - 14 - mw > this.font.width("ZAIN AI STATUS") + 8) {
+                g.drawString(this.font, miniSkills, contentX + contentW - 7 - mw, y2 + 6, COL_GOLD, false);
+            }
+        }
         if (snap != null) {
             g.drawString(this.font, "Status: " + (snap.zainOnline ? "ONLINE" : "OFFLINE")
                 + "  |  State: " + snap.zainState + "  |  Mood: " + snap.zainMood,
@@ -562,6 +671,122 @@ public class ZainDashboardScreen extends Screen {
             : "Access: OWNER CONTROLS ENABLED (auto-refresh: 1s)";
         g.drawString(this.font, perm, contentX, contentY + contentH - 10,
             (snap != null && !snap.canControl) ? COL_GOLD : COL_MUTED, false);
+    }
+
+    private void renderOverviewSkills(GuiGraphics g, S2CDashboardDataPacket snap) {
+        String title = contentW < 260 ? "1. SKILL PROGRESSION" : "1. OVERVIEW — SKILL PROGRESSION";
+        g.drawString(this.font, trimToWidth(title, contentW - 62), contentX, contentY, COL_ACCENT, false);
+
+        int y = contentY + 13;
+        if (snap == null || snap.skills.isEmpty()) {
+            drawBlockPanel(g, contentX, y, contentW, 44, COL_CARD);
+            g.drawString(this.font, "Waiting for persisted skill data from server...", contentX + 7, y + 16, COL_MUTED, false);
+            return;
+        }
+
+        String[] coreKeys = { "MINING", "FARMING", "COMBAT", "BUILDING" };
+        int[] coreColors = { COL_GOLD, COL_ACCENT, COL_RED, COL_BLUE };
+
+        int totalCoreXp = 0;
+        int sumCoreLv = 0;
+        int coreFound = 0;
+        for (String key : coreKeys) {
+            S2CDashboardDataPacket.SkillRow r = findSkillRow(snap, key);
+            if (r != null) {
+                totalCoreXp += r.totalXp();
+                sumCoreLv += r.level();
+                coreFound++;
+            }
+        }
+        float avgLv = coreFound > 0 ? (float) sumCoreLv / coreFound : 1.0f;
+
+        drawBlockPanel(g, contentX, y, contentW, 18, COL_CARD_ALT);
+        String summary = String.format("Core XP: %,d  |  Avg Lv: %.1f  |  Cap: Lv %d",
+            totalCoreXp, avgLv, SkillSet.MAX_LEVEL);
+        g.drawString(this.font, trimToWidth(summary, contentW - 14), contentX + 7, y + 5, COL_GOLD, false);
+        y += 21;
+
+        int availH = contentH - (y - contentY) - 2;
+        boolean showOther = availH >= 152;
+        int coreAreaH = showOther ? (availH - 29) : availH;
+        int cardH = Math.max(27, Math.min(37, (coreAreaH - 9) / 4));
+
+        for (int i = 0; i < coreKeys.length; i++) {
+            S2CDashboardDataPacket.SkillRow row = findSkillRow(snap, coreKeys[i]);
+            int col = coreColors[i];
+            drawBlockPanel(g, contentX, y, contentW, cardH, COL_CARD);
+            if (row == null) {
+                g.drawString(this.font, coreKeys[i] + ": NOT RECORDED", contentX + 7, y + 8, COL_MUTED, false);
+            } else {
+                boolean isMax = row.level() >= SkillSet.MAX_LEVEL || row.xpRequired() <= 0;
+                float ratio = isMax ? 1.0f : Math.min(1.0f, (float) row.xpIntoLevel() / (float) Math.max(1, row.xpRequired()));
+                int pct = Math.round(ratio * 100f);
+
+                String head = row.label() + "  Lv " + row.level() + (isMax ? " (MAX)" : "");
+                g.drawString(this.font, head, contentX + 7, y + 4, col, false);
+                if (!row.bonusText().isBlank()) {
+                    String bonus = "Bonus: " + row.bonusText();
+                    int bw = this.font.width(bonus);
+                    if (contentW - 14 - bw > this.font.width(head) + 8) {
+                        g.drawString(this.font, bonus, contentX + contentW - 7 - bw, y + 4, COL_TEXT, false);
+                    }
+                }
+
+                String xpLabel = isMax
+                    ? String.format("MAX (%,d XP)", row.totalXp())
+                    : String.format("%d/%d XP (%d%%)", row.xpIntoLevel(), row.xpRequired(), pct);
+                int labelW = this.font.width(xpLabel);
+                int barX = contentX + 7;
+                int barW = Math.max(40, contentW - 18 - labelW);
+                drawPixelBar(g, barX, y + 16, barW, 7, ratio, col);
+                g.drawString(this.font, xpLabel, barX + barW + 4, y + 16, isMax ? COL_GOLD : COL_TEXT, false);
+
+                if (cardH >= 35) {
+                    int toNext = Math.max(0, row.xpRequired() - row.xpIntoLevel());
+                    String meta = isMax
+                        ? String.format("Total XP: %,d  |  Mastered", row.totalXp())
+                        : String.format("Total XP: %,d  |  Next level: %d XP left", row.totalXp(), toNext);
+                    g.drawString(this.font, trimToWidth(meta, contentW - 14), contentX + 7, y + 26, COL_MUTED, false);
+                }
+            }
+            y += cardH + 3;
+        }
+
+        if (showOther) {
+            int otherH = Math.max(24, contentY + contentH - y - 2);
+            drawBlockPanel(g, contentX, y, contentW, otherH, COL_CARD_ALT);
+            g.drawString(this.font, "OTHER SKILLS", contentX + 7, y + 4, COL_MUTED, false);
+            StringBuilder line = new StringBuilder();
+            for (S2CDashboardDataPacket.SkillRow r : snap.skills) {
+                if ("MINING".equals(r.key()) || "FARMING".equals(r.key())
+                    || "COMBAT".equals(r.key()) || "BUILDING".equals(r.key())) continue;
+                if (!line.isEmpty()) line.append("  ");
+                String abbr = switch (r.key()) {
+                    case "EXPLORATION" -> "Exp";
+                    case "CRAFTING" -> "Cft";
+                    case "SURVIVAL" -> "Srv";
+                    case "NAVIGATION" -> "Nav";
+                    case "RESOURCE_MANAGEMENT" -> "Res";
+                    case "TEAMWORK" -> "Tm";
+                    default -> r.label();
+                };
+                line.append(abbr).append(":").append(r.level());
+            }
+            g.drawString(this.font, trimToWidth(line.toString(), contentW - 14), contentX + 7, y + 14, COL_TEXT, false);
+        }
+    }
+
+    private static S2CDashboardDataPacket.SkillRow findSkillRow(S2CDashboardDataPacket snap, String key) {
+        if (snap == null) return null;
+        for (S2CDashboardDataPacket.SkillRow r : snap.skills) {
+            if (key.equals(r.key())) return r;
+        }
+        return null;
+    }
+
+    private static int findSkillLevel(S2CDashboardDataPacket snap, String key) {
+        S2CDashboardDataPacket.SkillRow r = findSkillRow(snap, key);
+        return r != null ? r.level() : 1;
     }
 
     // ---- 2. TASKS ----
@@ -1089,6 +1314,10 @@ public class ZainDashboardScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (showDebugOverlay && mouseX >= contentX && mouseX <= contentX + contentW
+            && mouseY >= contentY && mouseY <= contentY + contentH) {
+            return true;
+        }
         if (button == 0 && activeCategory == Category.WORLD) {
             S2CDashboardDataPacket snap = ClientDashboardCache.snapshot;
             if (snap != null && mouseX >= contentX + 3 && mouseX <= contentX + contentW - 3
@@ -1117,6 +1346,13 @@ public class ZainDashboardScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        boolean typing = (commandInput != null && commandInput.isFocused())
+            || (waypointInput != null && waypointInput.isFocused())
+            || (chatInput != null && chatInput.isFocused());
+        if (!typing && keyCode == GLFW.GLFW_KEY_D) {
+            toggleDebugOverlay();
+            return true;
+        }
         if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
             if (activeCategory == Category.AI_COMMANDS && commandInput != null && commandInput.isFocused()) {
                 submitCommand();

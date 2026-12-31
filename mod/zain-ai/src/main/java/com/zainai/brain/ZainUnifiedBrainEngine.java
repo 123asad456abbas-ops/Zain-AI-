@@ -36,11 +36,14 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.PriorityQueue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -103,6 +106,30 @@ public final class ZainUnifiedBrainEngine {
     public static final int MAX_TASK_QUEUE = 12;
     private static final int DEFAULT_MAX_RETRIES = 2;
     private static final int DEFAULT_TIMEOUT_TICKS = 600;
+
+    // Fuzzy logic anti-jitter tuning for conflicting high-priority survival goals
+    private static final int MAX_FUZZY_CANDIDATE_WINDOW = 6;
+    private static final double FUZZY_HIGH_SURVIVAL_THRESHOLD = 0.55D;
+    private static final double FUZZY_MAX_COMMITMENT_BONUS = 9.0D;
+    private static final double FUZZY_BASE_SWITCH_MARGIN = 3.0D;
+    private static final double FUZZY_CONFLICT_SWITCH_MARGIN = 7.5D;
+    private static final double FUZZY_TIE_BAND = 4.0D;
+    private static final double FUZZY_DWELL_PEAK_TICKS = 60.0D;
+    private static final double FUZZY_DWELL_DECAY_END_TICKS = 280.0D;
+
+    // Bounded cached 3D A* pathfinding heuristic configuration
+    private static final int MAX_PATH_HEURISTIC_CACHE = 32;
+    private static final long PATH_CACHE_TTL_TICKS = 160L;
+    private static final int PATH_ASTAR_BUCKET_SHIFT = 1;
+    private static final int PATH_ASTAR_MAX_NODES = 96;
+    private static final double PATH_UNREACHABLE_PENALTY = 1.0E6D;
+    private static final double PATH_REPATH_DIST_SQ = 16.0D;
+    private static final int[] ASTAR_DX = { 2, -2, 0, 0, 2, 2, -2, -2 };
+    private static final int[] ASTAR_DZ = { 0, 0, 2, -2, 2, -2, 2, -2 };
+    private static final double[] ASTAR_STEP_COST = {
+        2.0D, 2.0D, 2.0D, 2.0D,
+        2.8284271247461903D, 2.8284271247461903D, 2.8284271247461903D, 2.8284271247461903D
+    };
 
     private static final AtomicLong UNIFIED_TASK_SEQ = new AtomicLong(1L);
     private static final AtomicLong AUTH_TOKEN_SEQ = new AtomicLong(1L);
@@ -199,13 +226,41 @@ public final class ZainUnifiedBrainEngine {
         }
     }
 
+    public record PathHeuristicKey(
+        String dimensionId,
+        int startBX, int startBY, int startBZ,
+        int goalBX, int goalBY, int goalBZ
+    ) {}
+
+    public record PathHeuristicResult(
+        double estimatedCost,
+        BlockPos nextWaypoint,
+        boolean reachable,
+        long computedTick,
+        int expandedNodes
+    ) {
+        public boolean isExpired(long nowTick) {
+            return (nowTick - computedTick) > PATH_CACHE_TTL_TICKS;
+        }
+    }
+
+    public record DebugTelemetry(
+        String activeGoal,
+        String goalMeta,
+        String pathTarget,
+        String pathStats,
+        String lastDecision
+    ) {}
+
+    private record AStarNode(long key, int x, int y, int z, double g, double f) {}
+
     private static final class BrainContext {
         final UUID entityId;
         String serverKey = "";
         String dimensionId = "";
         UnifiedTask activeTask = null;
         TaskAuthorization activeAuth = null;
-        final Deque<UnifiedTask> taskQueue = new ArrayDeque<>();
+        final List<UnifiedTask> taskQueue = new ArrayList<>(MAX_TASK_QUEUE);
         PipelineStage lastStage = PipelineStage.WORLD_OBSERVATION;
         long lastCycleTick = -1L;
         String lastDecisionReason = "idle";
@@ -219,8 +274,41 @@ public final class ZainUnifiedBrainEngine {
         int droppedLowPriorityTasks = 0;
         int idleExploreTicks = 0;
 
+        // Cached A* pathfinding heuristic state (bounded LRU per entity)
+        final Map<PathHeuristicKey, PathHeuristicResult> pathHeuristicCache =
+            new LinkedHashMap<>(MAX_PATH_HEURISTIC_CACHE + 1, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<PathHeuristicKey, PathHeuristicResult> eldest) {
+                    return size() > MAX_PATH_HEURISTIC_CACHE;
+                }
+            };
+        long pathCacheHits = 0L;
+        long pathCacheMisses = 0L;
+        BlockPos lastPathTarget = null;
+        String lastPathTargetDim = "";
+        BlockPos lastPathWaypoint = null;
+        double lastPathCost = -1.0D;
+        boolean lastPathReachable = false;
+        int lastPathExpandedNodes = 0;
+        boolean lastPathCacheHit = false;
+        long lastPathEvalTick = -1L;
+
         BrainContext(UUID entityId) {
             this.entityId = entityId;
+        }
+
+        void clearPathTelemetry(boolean clearCache) {
+            if (clearCache) {
+                pathHeuristicCache.clear();
+            }
+            lastPathTarget = null;
+            lastPathTargetDim = "";
+            lastPathWaypoint = null;
+            lastPathCost = -1.0D;
+            lastPathReachable = false;
+            lastPathExpandedNodes = 0;
+            lastPathCacheHit = false;
+            lastPathEvalTick = -1L;
         }
     }
 
@@ -302,6 +390,7 @@ public final class ZainUnifiedBrainEngine {
         synchronized (ctx) {
             if (!ctx.dimensionId.isEmpty() && !ctx.dimensionId.equals(newDimId)) {
                 ctx.taskQueue.clear();
+                ctx.clearPathTelemetry(true);
                 if (ctx.activeTask != null && !ctx.activeTask.isTerminal()
                     && ctx.activeTask.priority() < PRIO_OWNER_COMMAND) {
                     ctx.activeTask = ctx.activeTask.withState(
@@ -330,6 +419,7 @@ public final class ZainUnifiedBrainEngine {
             ctx.activeAuth = null;
             ctx.activeTask = null;
             ctx.taskQueue.clear();
+            ctx.clearPathTelemetry(true);
             ctx.lastStage = PipelineStage.WORLD_OBSERVATION;
             ctx.lastDecisionReason = "respawned & revalidated";
         }
@@ -414,6 +504,73 @@ public final class ZainUnifiedBrainEngine {
                 doneNodes, plan.size(),
                 ctx.completedTasks, ctx.interruptedTasks, ctx.failedTasks, ctx.rejectedExecutions, corrPart
             );
+        }
+    }
+
+    /**
+     * Compact, thread-safe real-time debug telemetry snapshot for the in-game dashboard overlay.
+     */
+    public static DebugTelemetry buildDebugTelemetry(UUID entityId, BlockPos currentPos) {
+        BrainContext ctx = entityId == null ? null : CONTEXTS.get(entityId);
+        if (ctx == null) {
+            return new DebugTelemetry(
+                "IDLE (no brain context)",
+                "Stage: OFFLINE | Queue: 0/" + MAX_TASK_QUEUE,
+                "Target: NONE",
+                "A* Cache: 0 hits / 0 misses",
+                "idle"
+            );
+        }
+        synchronized (ctx) {
+            String activeGoal;
+            String leaseOwner = ctx.activeAuth != null ? ctx.activeAuth.executionOwner() : "none";
+            if (ctx.activeTask != null && !ctx.activeTask.isTerminal()) {
+                activeGoal = ctx.activeTask.goalKey() + " [" + ctx.activeTask.state().name() + "] P" + ctx.activeTask.priority();
+            } else {
+                ZainCognitiveEngine.CandidateGoal chosen = ZainCognitiveEngine.getLastChosenGoal(entityId);
+                activeGoal = chosen != null
+                    ? (chosen.goalKey() + " [COG] " + chosen.label())
+                    : "IDLE";
+            }
+            String goalMeta = "Stage:" + (ctx.lastStage != null ? ctx.lastStage.name() : "IDLE")
+                + " | Lease:" + leaseOwner
+                + " | Q:" + ctx.taskQueue.size() + "/" + MAX_TASK_QUEUE;
+
+            String pathTarget;
+            if (ctx.lastPathTarget != null) {
+                double dist = currentPos != null ? Math.sqrt(currentPos.distSqr(ctx.lastPathTarget)) : -1.0D;
+                String shortDim = ctx.lastPathTargetDim.isEmpty() ? "?"
+                    : (ctx.lastPathTargetDim.contains(":")
+                        ? ctx.lastPathTargetDim.substring(ctx.lastPathTargetDim.indexOf(':') + 1)
+                        : ctx.lastPathTargetDim);
+                String wpStr = ctx.lastPathWaypoint != null
+                    ? (" -> wp " + ctx.lastPathWaypoint.getX() + "," + ctx.lastPathWaypoint.getY() + "," + ctx.lastPathWaypoint.getZ())
+                    : "";
+                pathTarget = dist >= 0.0D
+                    ? String.format(Locale.ROOT, "%d,%d,%d [%s] (%.1fm)%s",
+                        ctx.lastPathTarget.getX(), ctx.lastPathTarget.getY(), ctx.lastPathTarget.getZ(), shortDim, dist, wpStr)
+                    : String.format(Locale.ROOT, "%d,%d,%d [%s]%s",
+                        ctx.lastPathTarget.getX(), ctx.lastPathTarget.getY(), ctx.lastPathTarget.getZ(), shortDim, wpStr);
+            } else {
+                pathTarget = "NONE (idle)";
+            }
+
+            long totalLookups = ctx.pathCacheHits + ctx.pathCacheMisses;
+            int hitPct = totalLookups > 0 ? (int) Math.round((ctx.pathCacheHits * 100.0D) / totalLookups) : 0;
+            String costStr = ctx.lastPathCost < 0.0D
+                ? "n/a"
+                : (ctx.lastPathReachable ? String.format(Locale.ROOT, "%.1f", ctx.lastPathCost) : "blocked");
+            String pathStats = String.format(Locale.ROOT,
+                "A*:%s (%s) | Hit:%d%% (%d/%d) | Cache:%d/%d | Exp:%d",
+                costStr,
+                ctx.lastPathEvalTick < 0L ? "-" : (ctx.lastPathCacheHit ? "HIT" : "NEW"),
+                hitPct, ctx.pathCacheHits, ctx.pathCacheMisses,
+                ctx.pathHeuristicCache.size(), MAX_PATH_HEURISTIC_CACHE,
+                ctx.lastPathExpandedNodes);
+
+            String decision = (ctx.lastDecisionReason == null || ctx.lastDecisionReason.isBlank())
+                ? "idle" : ctx.lastDecisionReason;
+            return new DebugTelemetry(activeGoal, goalMeta, pathTarget, pathStats, decision);
         }
     }
 
@@ -664,33 +821,39 @@ public final class ZainUnifiedBrainEngine {
     // ---- Priority-Aware Bounded Queue Policy (MAX_TASK_QUEUE = 12) ----
 
     private static boolean enqueueTaskWithPolicy(BrainContext ctx, UnifiedTask incoming) {
-        // Avoid duplicating an identical queued goalKey
-        for (UnifiedTask t : ctx.taskQueue) {
+        // Avoid duplicating an identical queued goalKey; upgrade in-place if incoming has higher priority
+        for (int i = 0; i < ctx.taskQueue.size(); i++) {
+            UnifiedTask t = ctx.taskQueue.get(i);
             if (t.goalKey().equals(incoming.goalKey()) && !t.isTerminal()) {
-                return true;
+                if (incoming.priority() <= t.priority()) {
+                    return true;
+                }
+                ctx.taskQueue.remove(i);
+                break;
             }
         }
-        if (ctx.taskQueue.size() < MAX_TASK_QUEUE) {
-            ctx.taskQueue.addLast(incoming);
-            return true;
-        }
-        // Queue full: evict lowest-priority task if incoming is higher priority or critical
-        UnifiedTask lowest = null;
-        for (UnifiedTask t : ctx.taskQueue) {
-            if (lowest == null || t.priority() < lowest.priority()) {
-                lowest = t;
+        // Queue maintained in descending priority order (FIFO tie-break), so tail is always lowest priority
+        if (ctx.taskQueue.size() >= MAX_TASK_QUEUE) {
+            int lastIdx = ctx.taskQueue.size() - 1;
+            UnifiedTask lowest = ctx.taskQueue.get(lastIdx);
+            boolean mustAdmit = incoming.source() == TaskSource.EMERGENCY_SURVIVAL
+                || incoming.source() == TaskSource.OWNER_COMMAND;
+            if (!mustAdmit && incoming.priority() <= lowest.priority()) {
+                ctx.droppedLowPriorityTasks++;
+                return false;
             }
-        }
-        boolean mustAdmit = incoming.source() == TaskSource.EMERGENCY_SURVIVAL
-            || incoming.source() == TaskSource.OWNER_COMMAND;
-        if (lowest != null && (mustAdmit || incoming.priority() > lowest.priority())) {
-            ctx.taskQueue.remove(lowest);
+            ctx.taskQueue.remove(lastIdx);
             ctx.droppedLowPriorityTasks++;
-            ctx.taskQueue.addLast(incoming);
-            return true;
         }
-        ctx.droppedLowPriorityTasks++;
-        return false;
+        int insertAt = ctx.taskQueue.size();
+        for (int i = 0; i < insertAt; i++) {
+            if (ctx.taskQueue.get(i).priority() < incoming.priority()) {
+                insertAt = i;
+                break;
+            }
+        }
+        ctx.taskQueue.add(insertAt, incoming);
+        return true;
     }
 
     // ---- Authoritative 11-Stage Decision & Execution Pipeline ----
@@ -764,31 +927,15 @@ public final class ZainUnifiedBrainEngine {
         ZainCognitiveEngine.verifyPendingAction(zain, sl, data, owner);
         syncVerificationToActiveTask(ctx, entityId, gameTime);
 
-        // STAGE 3: SITUATION_ANALYSIS (advisory routine scorer + BrainCore memory/journal sync)
-        setStage(ctx, PipelineStage.SITUATION_ANALYSIS);
-        ZainRoutineScheduler.ScheduleDecision routine = ZainRoutineScheduler.evaluateBestActivity(zain, sl, data, owner);
-        ZainCognitiveEngine.setRoutineContextHint(entityId, routine.activity().name(), routine.reason());
-        ZainBrainCore.BrainSnapshot brainSnap = ZainBrainCore.evaluateCycle(zain, sl, data, owner);
-        synchronized (ctx) {
-            ctx.lastRoutineHint = routine.activity().name() + ": " + routine.reason();
-            ctx.lastShortageSummary = brainSnap.shortageSummary();
-            ctx.lastTeamSummary = brainSnap.teamSummary();
-        }
-
-        // STAGE 4: MEMORY_RETRIEVAL
-        setStage(ctx, PipelineStage.MEMORY_RETRIEVAL);
-        ZainCognitiveEngine.CandidateGoal cogTop = ZainCognitiveEngine.think(zain, sl, data, owner);
-
-        // STAGE 5: GOAL_EVALUATION (emergencies, specialist lease yield, owner assist, active build)
+        // STAGE 5 (FAST-PATH PRIORITY GUARDS): Handle emergencies, combat, owner assist,
+        // specialist leases, and already-active tasks BEFORE running heavy Stage 3/4 scans.
         setStage(ctx, PipelineStage.GOAL_EVALUATION);
         if (zain.isOnFire() || zain.isInLava() || (zain.isInWater() && zain.getAirSupply() < 80)) {
+            ZainInventoryManager.equipEmergencyTotemOffhand(zain);
             interruptActiveTask(ctx, zain, "emergency hazard detected", gameTime, false);
             setActiveExternalTask(ctx, entityId, srvKey, dimId, "survive:hazard", "Immediate hazard escape",
                 TaskSource.EMERGENCY_SURVIVAL, PRIO_EMERGENCY_SURVIVAL, "survive", gameTime, 200);
             return finish(ctx, PipelineStage.GOAL_EVALUATION, "emergency hazard", false);
-        }
-        if (zain.getTarget() != null && zain.getTarget().isAlive()) {
-            return finish(ctx, PipelineStage.GOAL_EVALUATION, "live combat target", false);
         }
         if (zain.getHealth() < zain.getMaxHealth() * 0.35f) {
             ZainInventoryManager.equipEmergencyTotemOffhand(zain);
@@ -797,6 +944,9 @@ public final class ZainUnifiedBrainEngine {
                 TaskSource.EMERGENCY_SURVIVAL, PRIO_EMERGENCY_SURVIVAL, "survive", gameTime, 240);
             data.setActiveGoal("survive", "recover_health");
             return finish(ctx, PipelineStage.GOAL_EVALUATION, "low health recovery", false);
+        }
+        if (zain.getTarget() != null && zain.getTarget().isAlive()) {
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "live combat target", false);
         }
         ZainInventoryManager.equipBestArmor(zain);
 
@@ -820,10 +970,6 @@ public final class ZainUnifiedBrainEngine {
             return finish(ctx, PipelineStage.GOAL_EVALUATION, "yielded to authorized specialist", false);
         }
 
-        ZainCognitiveEngine.SituationalContext sit = ZainCognitiveEngine.getLastSituation(entityId);
-        if (sit != null && sit.shouldHoldPosition() && !isIndependent && data.getActiveBuildPlan() == null) {
-            return finish(ctx, PipelineStage.GOAL_EVALUATION, "holding position safely", false);
-        }
         if (!isIndependent && owner != null && !ZainConfig.COMMON.independentAwayFromOwner.get()
             && zain.distanceTo(owner) > 28.0f) {
             return finish(ctx, PipelineStage.GOAL_EVALUATION, "owner out of autonomous range", false);
@@ -848,6 +994,26 @@ public final class ZainUnifiedBrainEngine {
         if (zain.isAutonomousTaskActive()
             && (curState == ZainState.MINE || curState == ZainState.CRAFT || curState == ZainState.BUILD || curState == ZainState.FARM)) {
             return finish(ctx, PipelineStage.GOAL_EVALUATION, "autonomous specialist executing", false);
+        }
+
+        // STAGE 3: SITUATION_ANALYSIS (only runs when Zain actually needs a new decision)
+        setStage(ctx, PipelineStage.SITUATION_ANALYSIS);
+        ZainRoutineScheduler.ScheduleDecision routine = ZainRoutineScheduler.evaluateBestActivity(zain, sl, data, owner);
+        ZainCognitiveEngine.setRoutineContextHint(entityId, routine.activity().name(), routine.reason());
+        ZainBrainCore.BrainSnapshot brainSnap = ZainBrainCore.evaluateCycle(zain, sl, data, owner);
+        synchronized (ctx) {
+            ctx.lastRoutineHint = routine.activity().name() + ": " + routine.reason();
+            ctx.lastShortageSummary = brainSnap.shortageSummary();
+            ctx.lastTeamSummary = brainSnap.teamSummary();
+        }
+
+        // STAGE 4: MEMORY_RETRIEVAL
+        setStage(ctx, PipelineStage.MEMORY_RETRIEVAL);
+        ZainCognitiveEngine.CandidateGoal cogTop = ZainCognitiveEngine.think(zain, sl, data, owner);
+
+        ZainCognitiveEngine.SituationalContext sit = ZainCognitiveEngine.getLastSituation(entityId);
+        if (sit != null && sit.shouldHoldPosition() && !isIndependent && data.getActiveBuildPlan() == null) {
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "holding position safely", false);
         }
 
         // STAGE 6: PLAN_GENERATION (pure proposals from ZainIndependentPlanner)
@@ -880,22 +1046,30 @@ public final class ZainUnifiedBrainEngine {
             && cogTop != null && cogTop.goalKey().equals(activeCorr.stalledGoalKey())
             && cogTop.kind() != ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL
             && cogTop.kind() != ZainCognitiveEngine.ActionKind.ASSIST_OWNER) {
-            ZainCognitiveEngine.PerceptionSnapshot pSnap = ZainCognitiveEngine.getLastPerception(entityId);
-            ZainCognitiveEngine.SelfState sSnap = ZainCognitiveEngine.getLastSelfState(entityId);
-            if (pSnap != null && sSnap != null) {
-                for (ZainCognitiveEngine.CandidateGoal cand : ZainCognitiveEngine.generateCandidates(zain, sl, data, pSnap, sSnap, owner)) {
-                    if (cand.goalKey().equals(activeCorr.alternativeGoalKey()) && cand.feasible()
-                        && cand.kind() != ZainCognitiveEngine.ActionKind.NONE) {
-                        cogTop = cand;
-                        break;
-                    }
+            for (ZainCognitiveEngine.CandidateGoal cand : ZainCognitiveEngine.getLastCandidates(entityId)) {
+                if (cand.goalKey().equals(activeCorr.alternativeGoalKey()) && cand.feasible()
+                    && cand.kind() != ZainCognitiveEngine.ActionKind.NONE) {
+                    cogTop = cand;
+                    break;
                 }
             }
         }
+        // Fuzzy logic anti-jitter arbitration when multiple high-priority survival goals conflict
+        boolean fuzzyApprovedSwitch = false;
+        ZainCognitiveEngine.CandidateGoal fuzzyWinner = arbitrateGoalsFuzzy(
+            ctx, ZainCognitiveEngine.getLastCandidates(entityId), cogTop, gameTime
+        );
+        if (fuzzyWinner != cogTop) {
+            cogTop = fuzzyWinner;
+        }
         double cogThreshold = isIndependent ? 45.0D : 55.0D;
-        if (cogTop != null && cogTop.feasible() && cogTop.utilityScore() >= cogThreshold) {
+        boolean urgentCog = cogTop != null
+            && (cogTop.kind() == ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL
+                || cogTop.kind() == ZainCognitiveEngine.ActionKind.ASSIST_OWNER);
+        if (cogTop != null && cogTop.feasible() && (urgentCog || cogTop.utilityScore() >= cogThreshold)) {
             int prio = priorityForCognitiveKind(cogTop.kind());
-            if (canStartTask(ctx, cogTop.goalKey(), prio, gameTime)) {
+            fuzzyApprovedSwitch = isDecisiveFuzzySurvivalSwitch(ctx, cogTop, gameTime);
+            if (canStartTask(ctx, cogTop.goalKey(), prio, gameTime, fuzzyApprovedSwitch)) {
                 setStage(ctx, PipelineStage.TASK_AUTHORIZATION);
                 if (executeCognitiveGoal(ctx, zain, sl, data, owner, cogTop, prio, srvKey, dimId, gameTime)) {
                     setStage(ctx, PipelineStage.MEMORY_UPDATE);
@@ -913,10 +1087,10 @@ public final class ZainUnifiedBrainEngine {
                     return finish(ctx, PipelineStage.PRIORITY_SELECTION, "already exploring", false);
                 }
                 setStage(ctx, PipelineStage.TASK_AUTHORIZATION);
-                recordIndependentStepCompletionIfVerified(entityId, data, nextStep.label());
-                data.setIndependentCurrentStep(nextStep.label());
-                data.setActiveGoal(nextStep.goalKey(), nextStep.label());
                 if (executeQueuedTask(ctx, zain, sl, data, owner, nextStep, gameTime)) {
+                    recordIndependentStepCompletionIfVerified(entityId, data, nextStep.label());
+                    data.setIndependentCurrentStep(nextStep.label());
+                    data.setActiveGoal(nextStep.goalKey(), nextStep.label());
                     setStage(ctx, PipelineStage.MEMORY_UPDATE);
                     ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.EXECUTE,
                         nextStep.goalKey(), "[Plan] " + nextStep.label());
@@ -949,7 +1123,8 @@ public final class ZainUnifiedBrainEngine {
         synchronized (ctx) {
             ctx.idleExploreTicks++;
             if (ctx.idleExploreTicks >= 4 && curState == ZainState.FOLLOW
-                && (owner == null || zain.distanceTo(owner) < 18.0f)) {
+                && (owner == null || zain.distanceTo(owner) < 18.0f)
+                && !ZainCognitiveEngine.isCoolingDown(data, "explore:scout", gameTime)) {
                 ctx.idleExploreTicks = 0;
                 data.recordRoutineCompleted("EXPLORATION", gameTime);
                 data.setActiveGoal("explore", "scout_resources");
@@ -1012,12 +1187,199 @@ public final class ZainUnifiedBrainEngine {
         );
     }
 
+    // ---- Fuzzy Logic Survival Goal Sorting & Anti-Jitter Arbitration ----
+
+    private static double fuzzyClamp01(double value) {
+        if (!Double.isFinite(value) || value <= 0.0D) return 0.0D;
+        return Math.min(1.0D, value);
+    }
+
+    private static double fuzzyRampUp(double x, double lowEnd, double highStart) {
+        if (highStart <= lowEnd) return x >= highStart ? 1.0D : 0.0D;
+        return fuzzyClamp01((x - lowEnd) / (highStart - lowEnd));
+    }
+
+    private static double fuzzyRampDown(double x, double lowEnd, double highStart) {
+        return 1.0D - fuzzyRampUp(x, lowEnd, highStart);
+    }
+
+    /**
+     * Computes a normalized [0..1] fuzzy membership representing how critical and stable
+     * a goal is as a survival action (urgency + importance + safety margin).
+     */
+    private static double fuzzySurvivalMembership(ZainCognitiveEngine.CandidateGoal goal) {
+        double urg = fuzzyRampUp(goal.urgency(), 40.0D, 95.0D);
+        double imp = fuzzyRampUp(goal.importance(), 45.0D, 95.0D);
+        double safety = fuzzyRampDown(goal.risk(), 15.0D, 90.0D);
+        return fuzzyClamp01((urg * 0.50D) + (imp * 0.35D) + (safety * 0.15D));
+    }
+
+    private static double fuzzyCommitmentBonus(long dwellTicks) {
+        if (dwellTicks < 0L) return 0.0D;
+        double decay = dwellTicks <= FUZZY_DWELL_PEAK_TICKS
+            ? 1.0D
+            : fuzzyRampDown(dwellTicks, FUZZY_DWELL_PEAK_TICKS, FUZZY_DWELL_DECAY_END_TICKS);
+        return FUZZY_MAX_COMMITMENT_BONUS * decay;
+    }
+
+    private static double fuzzySwitchMargin(
+        ZainCognitiveEngine.CandidateGoal active,
+        ZainCognitiveEngine.CandidateGoal challenger,
+        long dwellTicks
+    ) {
+        // Immediate physical crisis always preempts non-emergency tasks with zero deadband
+        if (challenger.kind() == ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL
+            && active.kind() != ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL
+            && challenger.urgency() >= 95.0D) {
+            return 0.0D;
+        }
+        double activeSurv = fuzzySurvivalMembership(active);
+        double challSurv = fuzzySurvivalMembership(challenger);
+        double conflictStrength = (activeSurv >= FUZZY_HIGH_SURVIVAL_THRESHOLD
+            && challSurv >= FUZZY_HIGH_SURVIVAL_THRESHOLD)
+            ? Math.min(activeSurv, challSurv)
+            : 0.0D;
+        double dwellDecay = fuzzyRampDown(dwellTicks, FUZZY_DWELL_PEAK_TICKS, FUZZY_DWELL_DECAY_END_TICKS);
+        return (FUZZY_BASE_SWITCH_MARGIN + (conflictStrength * FUZZY_CONFLICT_SWITCH_MARGIN)) * dwellDecay;
+    }
+
+    private static double defuzzifiedGoalScore(
+        ZainCognitiveEngine.CandidateGoal goal,
+        String activeGoalKey,
+        long dwellTicks
+    ) {
+        double base = Double.isFinite(goal.utilityScore()) ? goal.utilityScore() : 0.0D;
+        double stability = fuzzySurvivalMembership(goal) * 6.0D;
+        double commitment = (!activeGoalKey.isEmpty() && activeGoalKey.equals(goal.goalKey()))
+            ? fuzzyCommitmentBonus(dwellTicks)
+            : 0.0D;
+        return base + stability + commitment;
+    }
+
+    /**
+     * Evaluates the top pre-sorted candidates using fuzzy membership, decaying commitment,
+     * and conflict deadbands so close survival goals do not oscillate across ticks.
+     */
+    private static ZainCognitiveEngine.CandidateGoal arbitrateGoalsFuzzy(
+        BrainContext ctx,
+        List<ZainCognitiveEngine.CandidateGoal> candidates,
+        ZainCognitiveEngine.CandidateGoal fallbackTop,
+        long gameTime
+    ) {
+        if (candidates == null || candidates.isEmpty()) return fallbackTop;
+        // Preserve explicit self-correction pivots cleanly
+        if (fallbackTop != null && candidates.get(0) != fallbackTop) return fallbackTop;
+
+        String activeGoalKey;
+        long dwellTicks;
+        synchronized (ctx) {
+            if (ctx.activeTask != null && !ctx.activeTask.isTerminal()) {
+                activeGoalKey = ctx.activeTask.goalKey();
+                dwellTicks = Math.max(0L, gameTime - ctx.activeTask.updatedTick());
+            } else {
+                activeGoalKey = "";
+                dwellTicks = 0L;
+            }
+        }
+
+        int cap = Math.min(candidates.size(), MAX_FUZZY_CANDIDATE_WINDOW);
+        ZainCognitiveEngine.CandidateGoal best = null;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        double bestSurv = -1.0D;
+        ZainCognitiveEngine.CandidateGoal activeCandidate = null;
+        double activeScore = Double.NEGATIVE_INFINITY;
+
+        for (int i = 0; i < cap; i++) {
+            ZainCognitiveEngine.CandidateGoal g = candidates.get(i);
+            if (!g.feasible() || g.kind() == ZainCognitiveEngine.ActionKind.NONE) continue;
+
+            // Keep EMERGENCY_SURVIVAL strictly above lower tiers
+            if (best != null && best.kind() == ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL
+                && g.kind() != ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL) {
+                break;
+            }
+            if (best != null && best.kind() == ZainCognitiveEngine.ActionKind.ASSIST_OWNER
+                && g.kind() != ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL
+                && g.kind() != ZainCognitiveEngine.ActionKind.ASSIST_OWNER) {
+                break;
+            }
+
+            double score = defuzzifiedGoalScore(g, activeGoalKey, dwellTicks);
+            double surv = fuzzySurvivalMembership(g);
+            if (!activeGoalKey.isEmpty() && activeGoalKey.equals(g.goalKey())) {
+                activeCandidate = g;
+                activeScore = score;
+            }
+
+            boolean wins;
+            if (best == null) {
+                wins = true;
+            } else if (g.kind() == ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL
+                && best.kind() != ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL) {
+                wins = true;
+            } else if (Math.abs(score - bestScore) <= FUZZY_TIE_BAND
+                && fuzzySurvivalMembership(best) >= FUZZY_HIGH_SURVIVAL_THRESHOLD
+                && surv >= FUZZY_HIGH_SURVIVAL_THRESHOLD) {
+                // Fuzzy tie-break: favor higher urgency/importance/safety stability over jitter
+                wins = surv > bestSurv;
+            } else {
+                wins = score > bestScore;
+            }
+
+            if (wins) {
+                best = g;
+                bestScore = score;
+                bestSurv = surv;
+            }
+        }
+
+        if (best == null) return fallbackTop;
+        if (activeCandidate != null && best != activeCandidate) {
+            double margin = fuzzySwitchMargin(activeCandidate, best, dwellTicks);
+            if ((bestScore - activeScore) < margin) {
+                return activeCandidate;
+            }
+        }
+        return best;
+    }
+
+    private static boolean isDecisiveFuzzySurvivalSwitch(
+        BrainContext ctx,
+        ZainCognitiveEngine.CandidateGoal challenger,
+        long gameTime
+    ) {
+        if (challenger == null) return false;
+        synchronized (ctx) {
+            UnifiedTask cur = ctx.activeTask;
+            if (cur == null || cur.isTerminal() || cur.goalKey().equals(challenger.goalKey())) return false;
+            int chalPrio = priorityForCognitiveKind(challenger.kind());
+            if (chalPrio < PRIO_AUTONOMOUS_SURVIVAL || cur.priority() != chalPrio) return false;
+            long dwell = Math.max(0L, gameTime - cur.updatedTick());
+            return dwell >= (long) FUZZY_DWELL_PEAK_TICKS
+                && fuzzySurvivalMembership(challenger) >= FUZZY_HIGH_SURVIVAL_THRESHOLD;
+        }
+    }
+
     private static boolean canStartTask(BrainContext ctx, String goalKey, int prio, long gameTime) {
+        return canStartTask(ctx, goalKey, prio, gameTime, false);
+    }
+
+    private static boolean canStartTask(
+        BrainContext ctx,
+        String goalKey,
+        int prio,
+        long gameTime,
+        boolean fuzzyApprovedSwitch
+    ) {
         synchronized (ctx) {
             UnifiedTask cur = ctx.activeTask;
             if (cur == null || cur.isTerminal()) return true;
             if (cur.goalKey().equals(goalKey) && (gameTime - cur.updatedTick()) < 120L) return false;
             if (prio > cur.priority()) {
+                ctx.interruptedTasks++;
+                return true;
+            }
+            if (fuzzyApprovedSwitch && prio == cur.priority()) {
                 ctx.interruptedTasks++;
                 return true;
             }
@@ -1060,6 +1422,7 @@ public final class ZainUnifiedBrainEngine {
                     cancel ? TaskState.CANCELLED : TaskState.PAUSED, reason, reason, gameTime, false);
                 ctx.interruptedTasks++;
             }
+            ctx.clearPathTelemetry(false);
         }
         ZainCognitiveEngine.releaseActionLease(ctx.entityId, prevOwner, gameTime, reason);
         if (zain != null) {
@@ -1097,14 +1460,14 @@ public final class ZainUnifiedBrainEngine {
 
     private static UnifiedTask pollNextRunnableQueuedStep(BrainContext ctx, ZainSavedData data, long gameTime) {
         synchronized (ctx) {
-            UnifiedTask best = null;
-            for (UnifiedTask t : ctx.taskQueue) {
-                if (ZainCognitiveEngine.isCoolingDown(data, t.goalKey(), gameTime)) continue;
-                if (best == null || t.priority() > best.priority()) {
-                    best = t;
+            // Queue is maintained in descending priority order: first runnable entry is optimal (O(1) common case)
+            for (int i = 0; i < ctx.taskQueue.size(); i++) {
+                UnifiedTask t = ctx.taskQueue.get(i);
+                if (!ZainCognitiveEngine.isCoolingDown(data, t.goalKey(), gameTime)) {
+                    return t;
                 }
             }
-            return best;
+            return null;
         }
     }
 
@@ -1250,7 +1613,7 @@ public final class ZainUnifiedBrainEngine {
                 } else if (ZainResourcePlanner.countAllWoodValue(zain.getBackpack()) >= 8
                     && !ZainResourcePlanner.hasChestItem(zain.getBackpack())) {
                     dispatchCraft(zain, sl, data, "chest", "craft:chest", "Cognitive: crafting chest for full backpack");
-                    started = true;
+                    return true;
                 }
             }
             case GATHER_FOOD -> {
@@ -1279,7 +1642,7 @@ public final class ZainUnifiedBrainEngine {
                     authorizeExecution(entityId, "autonomous", 48, goal.goalKey(), home.toShortString(), "reach home base", gameTime, 600);
                     ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
                     data.setActiveGoal("return_home", home.toShortString());
-                    zain.getNavigation().moveTo(home.getX() + 0.5, home.getY(), home.getZ() + 0.5, 1.18D);
+                    navigateWithCachedHeuristic(ctx, zain, sl, home, 1.18D, gameTime);
                     zain.setCurrentTask("Cognitive: " + goal.label());
                     started = true;
                 }
@@ -1328,23 +1691,31 @@ public final class ZainUnifiedBrainEngine {
                         "Friend, should I start: " + goal.label() + "?",
                         "دوست، کیا میں " + goal.label() + " شروع کروں؟"
                     );
-                    started = true;
+                    return true;
                 }
             }
             default -> {}
         }
         if (started) {
+            String leaseOwner = leaseOwnerFor(goal.kind(), goal.targetParam());
             synchronized (ctx) {
                 UnifiedTask task = newTask(
                     entityId, srvKey, dimId, goal.goalKey(), goal.label(),
                     TaskSource.COGNITIVE_GOAL, goal.kind(), goal.targetParam(), goal.targetCount(),
-                    prio, goal.prerequisiteHint(), execOwnerFor(goal.kind()), goal.label(),
+                    prio, goal.prerequisiteHint(), leaseOwner, goal.label(),
                     "verify:" + goal.goalKey(), goal.reason(), gameTime, DEFAULT_TIMEOUT_TICKS
                 );
-                authorizeAndActivate(ctx, task, execOwnerFor(goal.kind()), prio, gameTime, DEFAULT_TIMEOUT_TICKS);
+                authorizeAndActivate(ctx, task, leaseOwner, prio, gameTime, DEFAULT_TIMEOUT_TICKS);
             }
         }
         return started;
+    }
+
+    private static String leaseOwnerFor(ZainCognitiveEngine.ActionKind kind, String targetParam) {
+        if (kind == ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL) return "survive";
+        if (kind == ZainCognitiveEngine.ActionKind.ASSIST_OWNER) return "combat";
+        if (kind == ZainCognitiveEngine.ActionKind.CRAFT && "smelt".equalsIgnoreCase(targetParam)) return "smelt";
+        return "autonomous";
     }
 
     private static boolean executeQueuedTask(
@@ -1365,8 +1736,12 @@ public final class ZainUnifiedBrainEngine {
                 } else if (ZainResourcePlanner.countAllWoodValue(zain.getBackpack()) >= 8
                     && !ZainResourcePlanner.hasChestItem(zain.getBackpack())) {
                     dispatchCraft(zain, sl, data, "chest", "craft:chest", "[Independent] Crafting chest for surplus storage");
-                    started = true;
+                    synchronized (ctx) {
+                        ctx.activeTask = step.withAuth("autonomous", AUTH_TOKEN_SEQ.getAndIncrement(), gameTime, 400);
+                    }
+                    return true;
                 } else if (owner != null && zain.requestDepositSurplus(owner)) {
+                    authorizeExecution(entityId, "autonomous", 50, step.goalKey(), "owner_storage", "deposit surplus", gameTime, 450);
                     ZainCognitiveEngine.beginTaskVerification(zain, sl, data, syntheticGoal(step, 52.0D));
                     zain.setCurrentTask("[Independent] Storing surplus items");
                     started = true;
@@ -1376,7 +1751,10 @@ public final class ZainUnifiedBrainEngine {
                     zain.setAutonomousTaskActive(true);
                     zain.setZainState(ZainState.EXPLORE);
                     zain.setCurrentTask("[Independent] Scouting safe spot for storage");
-                    started = true;
+                    synchronized (ctx) {
+                        ctx.activeTask = step.withAuth("autonomous", AUTH_TOKEN_SEQ.getAndIncrement(), gameTime, 600);
+                    }
+                    return true;
                 }
             }
             case CRAFT -> {
@@ -1433,8 +1811,10 @@ public final class ZainUnifiedBrainEngine {
             }
         }
         if (started) {
+            String leaseOwner = (step.actionKind() == ZainCognitiveEngine.ActionKind.CRAFT
+                && "smelt".equalsIgnoreCase(step.targetParam())) ? "smelt" : "autonomous";
             synchronized (ctx) {
-                authorizeAndActivate(ctx, step, step.executionOwner(), step.priority(), gameTime, step.timeoutTicks());
+                authorizeAndActivate(ctx, step, leaseOwner, step.priority(), gameTime, step.timeoutTicks());
             }
         }
         return started;
@@ -1464,8 +1844,14 @@ public final class ZainUnifiedBrainEngine {
                 "تعمیراتی پروجیکٹ نوٹ کر لیا — مدد کے لیے تیار ہوں!", ZainMood.CHEERFUL);
         } else if (team.activity() == ZainTeamworkCoordinator.OwnerActivity.FARMING && owner != null
             && ZainResourcePlanner.countAllFood(zain.getBackpack()) < ZainConfig.COMMON.minFoodTarget.get() + 4
+            && !ZainCognitiveEngine.isCoolingDown(data, "farm:team_harvest", gameTime)
             && (data.getRoutineLastDoneTick("FARMING") < 0L || gameTime - data.getRoutineLastDoneTick("FARMING") > 1200L)
             && ZainTeamworkCoordinator.hasMatureCropNear(sl, owner.blockPosition(), 8)) {
+            authorizeExecution(zain.getUUID(), "autonomous", 45, "farm:team_harvest", "crops", "team harvest", gameTime, 450);
+            ZainCognitiveEngine.beginTaskVerification(zain, sl, data, new ZainCognitiveEngine.CandidateGoal(
+                "farm:team_harvest", "Teamwork harvest", ZainCognitiveEngine.ActionKind.FARM, "crops", 4,
+                0, 0, 0, 0, 0, 50.0D, true, false, "team_harvest", ""
+            ));
             data.setActiveGoal("farm", "team_harvest");
             zain.setAutonomousTaskActive(true);
             zain.setZainState(ZainState.FARM);
@@ -1534,7 +1920,12 @@ public final class ZainUnifiedBrainEngine {
 
         if (filledSlots >= 22) {
             BlockPos chest = ZainEconomyManager.findBestStorageForDeposit(zain, sl, 18);
-            if (chest != null) {
+            if (chest != null && !ZainCognitiveEngine.isCoolingDown(data, "storage:deposit", gameTime)) {
+                authorizeExecution(entityId, "autonomous", 50, "storage:deposit", chest.toShortString(), "deposit surplus", gameTime, 450);
+                ZainCognitiveEngine.beginTaskVerification(zain, sl, data, new ZainCognitiveEngine.CandidateGoal(
+                    "storage:deposit", "Deposit surplus", ZainCognitiveEngine.ActionKind.DEPOSIT_STORAGE, "surplus", 1,
+                    0, 0, 0, 0, 0, 55.0D, true, false, "backpack nearly full", ""
+                ));
                 data.setActiveGoal("storage", "deposit_surplus");
                 data.recordRoutineCompleted("BUILDING_STORAGE", gameTime);
                 zain.awardSkillXp(SkillType.RESOURCE_MANAGEMENT, 6, "organized surplus into base storage");
@@ -1546,37 +1937,43 @@ public final class ZainUnifiedBrainEngine {
                 zain.tryPlaceUtilityBlockNearHome(sl, Blocks.CHEST, Items.CHEST);
                 return true;
             }
-            if (woodVal >= 8 && !ZainResourcePlanner.hasChestItem(inv)) {
+            if (woodVal >= 8 && !ZainResourcePlanner.hasChestItem(inv)
+                && !ZainCognitiveEngine.isCoolingDown(data, "storage_chest", gameTime)) {
                 dispatchCraft(zain, sl, data, "chest", "storage_chest", "Crafting chest for full backpack");
                 return true;
             }
         }
 
         if (home != null && sl.hasChunkAt(home) && zain.blockPosition().distSqr(home) <= 24.0 * 24.0) {
-            if (!hasBlockNearby(sl, home, 10, Blocks.CRAFTING_TABLE) && !ZainResourcePlanner.hasCraftingTableItem(inv) && woodVal >= 4) {
+            if (!hasBlockNearby(sl, home, 10, Blocks.CRAFTING_TABLE) && !ZainResourcePlanner.hasCraftingTableItem(inv)
+                && woodVal >= 4 && !ZainCognitiveEngine.isCoolingDown(data, "base_table", gameTime)) {
                 dispatchCraft(zain, sl, data, "crafting_table", "base_table", "Crafting a crafting table for base");
                 return true;
             }
-            if (!hasFurnaceNearby(sl, home, 10) && !ZainResourcePlanner.hasFurnaceItem(inv) && cobble >= 8) {
+            if (!hasFurnaceNearby(sl, home, 10) && !ZainResourcePlanner.hasFurnaceItem(inv)
+                && cobble >= 8 && !ZainCognitiveEngine.isCoolingDown(data, "base_furnace", gameTime)) {
                 dispatchCraft(zain, sl, data, "furnace", "base_furnace", "Crafting a furnace for base");
                 return true;
             }
         }
 
         String nextCraft = ZainResourcePlanner.pickNextCraftableUpgrade(zain, data.getGearShareMode());
-        if (nextCraft != null && data.getGoalFailureCount("craft:" + nextCraft) < 2) {
+        if (nextCraft != null && data.getGoalFailureCount("craft:" + nextCraft) < 2
+            && !ZainCognitiveEngine.isCoolingDown(data, "craft:" + nextCraft, gameTime)) {
             dispatchCraft(zain, sl, data, nextCraft, "craft:" + nextCraft, "Autonomous: crafting " + nextCraft.replace('_', ' '));
             return true;
         }
         String progModeNow = data.getProgressionMode();
         if (("auto".equals(progModeNow) || "ask".equals(progModeNow))
             && ZainResourcePlanner.canCraftEnchantingTable(inv)
-            && data.getGoalFailureCount("craft:enchanting_table") < 2) {
+            && data.getGoalFailureCount("craft:enchanting_table") < 2
+            && !ZainCognitiveEngine.isCoolingDown(data, "craft:enchanting_table", gameTime)) {
             dispatchCraft(zain, sl, data, "enchanting_table", "craft:enchanting_table", "Autonomous: crafting enchanting table");
             return true;
         }
         String sparePlayerCraft = ZainResourcePlanner.pickSparePlayerGearCraft(zain, data.getGearShareMode());
-        if (sparePlayerCraft != null && data.getGoalFailureCount("craft:spare_" + sparePlayerCraft) < 2) {
+        if (sparePlayerCraft != null && data.getGoalFailureCount("craft:spare_" + sparePlayerCraft) < 2
+            && !ZainCognitiveEngine.isCoolingDown(data, "craft:spare_" + sparePlayerCraft, gameTime)) {
             dispatchCraft(zain, sl, data, sparePlayerCraft, "craft:spare_" + sparePlayerCraft,
                 "Crafting spare " + sparePlayerCraft.replace('_', ' ') + " for player/base");
             return true;
@@ -1585,13 +1982,15 @@ public final class ZainUnifiedBrainEngine {
         if ((ZainResourcePlanner.isMissingOrDamagedTool(zain, "pickaxe", lowDur)
             || ZainResourcePlanner.isMissingOrDamagedTool(zain, "axe", lowDur)
             || ZainResourcePlanner.isMissingOrDamagedTool(zain, "sword", lowDur))
-            && data.getGoalFailureCount("chest_tools") < 2) {
+            && data.getGoalFailureCount("chest_tools") < 2
+            && !ZainCognitiveEngine.isCoolingDown(data, "chest_tools", gameTime)) {
             BlockPos toolChest = ZainEconomyManager.findRememberedChestForTools(sl, zain.blockPosition(), 28);
             if (toolChest == null) {
                 toolChest = ZainInventoryManager.findNearestStorageContainer(
                     sl, zain.blockPosition(), 18, ZainInventoryManager::containerHasToolOrArmor);
             }
             if (toolChest != null) {
+                authorizeExecution(entityId, "autonomous", 48, "chest_tools", toolChest.toShortString(), "retrieve tools", gameTime, 350);
                 data.setActiveGoal("chest_tools", toolChest.toShortString());
                 zain.requestRetrieveToolsQuiet(toolChest);
                 return true;
@@ -1600,13 +1999,19 @@ public final class ZainUnifiedBrainEngine {
 
         if (inOverworld && ZainConfig.COMMON.autonomousShelterBuilding.get() && duskOrNight && home == null
             && activePlan == null && !hasOverheadCover(sl, zain.blockPosition())
-            && woodVal >= 20 && cobble >= 16 && data.getGoalFailureCount("build:night_shelter") < 1) {
+            && woodVal >= 20 && cobble >= 16 && data.getGoalFailureCount("build:night_shelter") < 1
+            && !ZainCognitiveEngine.isCoolingDown(data, "build:night_shelter", gameTime)) {
             BlockPos origin = zain.blockPosition().relative(zain.getDirection(), 3);
             BuildPlan shelter = ProceduralHouseBuilder.createQuickNightShelter(origin, data.getBuildMaterialCorrections());
             shelter.setDimensionId(dimId);
             shelter.setApproved(true);
             data.setActiveBuildPlan(shelter);
             data.setHome(dimId, origin);
+            authorizeExecution(entityId, "autonomous", 55, "build:night_shelter", origin.toShortString(), "complete night shelter", gameTime, 1200);
+            ZainCognitiveEngine.beginTaskVerification(zain, sl, data, new ZainCognitiveEngine.CandidateGoal(
+                "build:night_shelter", "Night survival shelter", ZainCognitiveEngine.ActionKind.BUILD_SHELTER, "shelter", 1,
+                0, 0, 0, 0, 0, 70.0D, true, false, "night falling without home", ""
+            ));
             data.setActiveGoal("build:night_shelter", origin.toShortString());
             zain.setAutonomousTaskActive(true);
             zain.setZainState(ZainState.BUILD);
@@ -1624,20 +2029,32 @@ public final class ZainUnifiedBrainEngine {
             && isNavigationAuthorized(entityId, "autonomous", 48, gameTime)) {
             authorizeExecution(entityId, "autonomous", 48, "return_home", home.toShortString(), "reach base safely", gameTime, 500);
             data.setActiveGoal("return_home", home.toShortString());
-            zain.getNavigation().moveTo(home.getX() + 0.5, home.getY(), home.getZ() + 0.5, 1.18D);
+            navigateWithCachedHeuristic(context(entityId), zain, sl, home, 1.18D, gameTime);
             zain.setCurrentTask("Heading home (" + routine.reason() + ")");
             return true;
         }
 
-        if (food < minFood) {
+        if (food < minFood && !ZainCognitiveEngine.isCoolingDown(data, "food:gather", gameTime)) {
+            authorizeExecution(entityId, "autonomous", 45, "food:gather", "food", "gather edible food", gameTime, 500);
+            ZainCognitiveEngine.beginTaskVerification(zain, sl, data, new ZainCognitiveEngine.CandidateGoal(
+                "food:gather", "Gather food", ZainCognitiveEngine.ActionKind.GATHER_FOOD, "food", Math.max(4, minFood - food),
+                0, 0, 0, 0, 0, 60.0D, true, false, food + "/" + minFood, ""
+            ));
             data.setActiveGoal("gather_food", food + "/" + minFood);
+            zain.setCurrentTask("Autonomous: gathering food (" + food + "/" + minFood + ")");
             return true;
         }
 
         if (routine.activity() == ZainRoutineScheduler.Activity.FARMING
+            && !ZainCognitiveEngine.isCoolingDown(data, "farm:crops", gameTime)
             && (ZainTeamworkCoordinator.hasMatureCropNear(sl, zain.blockPosition(), 12)
                 || (home != null && sl.hasChunkAt(home) && zain.blockPosition().distSqr(home) <= 18.0 * 18.0
                     && ZainTeamworkCoordinator.hasMatureCropNear(sl, home, 10)))) {
+            authorizeExecution(entityId, "autonomous", 45, "farm:crops", "crops", "harvest food", gameTime, 450);
+            ZainCognitiveEngine.beginTaskVerification(zain, sl, data, new ZainCognitiveEngine.CandidateGoal(
+                "farm:crops", "Harvest ripe crops", ZainCognitiveEngine.ActionKind.FARM, "crops", 4,
+                0, 0, 0, 0, 0, 52.0D, true, false, routine.reason(), ""
+            ));
             data.setActiveGoal("farm", routine.reason());
             zain.setAutonomousTaskActive(true);
             zain.setZainState(ZainState.FARM);
@@ -1780,12 +2197,15 @@ public final class ZainUnifiedBrainEngine {
         if (remembered != null && !data.isUnproductiveSpot(target, remembered, gameTime, 10.0)
             && zain.blockPosition().distSqr(remembered) > 12.0 * 12.0
             && isNavigationAuthorized(entityId, "autonomous", 45, gameTime)) {
-            zain.getNavigation().moveTo(remembered.getX() + 0.5, remembered.getY(), remembered.getZ() + 0.5, 1.15D);
+            navigateWithCachedHeuristic(context(entityId), zain, sl, remembered, 1.15D, gameTime);
         }
         zain.syncSnapshotToOwner();
     }
 
     private static boolean isGoalExhausted(ZainEntity zain, ZainSavedData data, String goalKey, long gameTime) {
+        if (ZainCognitiveEngine.isCoolingDown(data, goalKey, gameTime)) {
+            return true;
+        }
         if (data.getGoalFailureCount(goalKey) >= 3) {
             if (data.isUnproductiveSpot(goalKey.replace("mine:", ""), zain.blockPosition(), gameTime, 18.0)) return true;
             data.clearGoalFailure(goalKey);
@@ -1847,11 +2267,18 @@ public final class ZainUnifiedBrainEngine {
     }
 
     private static boolean hasBlockNearby(ServerLevel sl, BlockPos center, int radius, Block block) {
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        int cx = center.getX();
+        int cy = center.getY();
+        int cz = center.getZ();
         for (int dx = -radius; dx <= radius; dx++) {
-            for (int dy = -3; dy <= 3; dy++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    BlockPos p = center.offset(dx, dy, dz);
-                    if (sl.hasChunkAt(p) && sl.getBlockState(p).is(block)) return true;
+            for (int dz = -radius; dz <= radius; dz++) {
+                int x = cx + dx;
+                int z = cz + dz;
+                if (!sl.hasChunk(x >> 4, z >> 4)) continue;
+                for (int dy = -3; dy <= 3; dy++) {
+                    cursor.set(x, cy + dy, z);
+                    if (sl.getBlockState(cursor).is(block)) return true;
                 }
             }
         }
@@ -1859,12 +2286,20 @@ public final class ZainUnifiedBrainEngine {
     }
 
     private static boolean hasFurnaceNearby(ServerLevel sl, BlockPos center, int radius) {
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        int cx = center.getX();
+        int cy = center.getY();
+        int cz = center.getZ();
         for (int dx = -radius; dx <= radius; dx++) {
-            for (int dy = -3; dy <= 3; dy++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    BlockPos p = center.offset(dx, dy, dz);
-                    if (!sl.hasChunkAt(p)) continue;
-                    BlockEntity be = sl.getBlockEntity(p);
+            for (int dz = -radius; dz <= radius; dz++) {
+                int x = cx + dx;
+                int z = cz + dz;
+                if (!sl.hasChunk(x >> 4, z >> 4)) continue;
+                for (int dy = -3; dy <= 3; dy++) {
+                    cursor.set(x, cy + dy, z);
+                    BlockState st = sl.getBlockState(cursor);
+                    if (!st.is(Blocks.FURNACE) && !st.is(Blocks.BLAST_FURNACE) && !st.is(Blocks.SMOKER)) continue;
+                    BlockEntity be = sl.getBlockEntity(cursor);
                     if (ZainBlockInteractHelper.isFurnace(be)) return true;
                 }
             }
@@ -1882,5 +2317,246 @@ public final class ZainUnifiedBrainEngine {
             if (above.isSolidRender(sl, pos.above(dy))) return true;
         }
         return false;
+    }
+
+    // ---- Cached 3D A* Pathfinding Heuristic Solver ----
+
+    /**
+     * Navigates toward a target using a bounded, TTL/LRU-cached coarse 3D A* heuristic.
+     * Reuses cached costs and next-waypoints to cut CPU overhead across repeated ticks over complex terrain.
+     */
+    private static void navigateWithCachedHeuristic(
+        BrainContext ctx, ZainEntity zain, ServerLevel sl, BlockPos dest, double speed, long gameTime
+    ) {
+        if (ctx == null || zain == null || sl == null || dest == null) return;
+        BlockPos start = zain.blockPosition();
+        String dimId = sl.dimension().location().toString();
+        BlockPos prevTarget;
+        String prevDim;
+        long prevEvalTick;
+        synchronized (ctx) {
+            prevTarget = ctx.lastPathTarget;
+            prevDim = ctx.lastPathTargetDim;
+            prevEvalTick = ctx.lastPathEvalTick;
+        }
+        PathHeuristicResult res = computeCachedPathHeuristic(ctx, sl, dimId, start, dest, gameTime);
+        BlockPos moveGoal = (!res.reachable() && res.nextWaypoint() != null) ? res.nextWaypoint() : dest;
+
+        // Avoid restarting Minecraft's internal pathfinder if already actively steering to the same target
+        if (!zain.getNavigation().isDone() && prevTarget != null && dimId.equals(prevDim)
+            && prevTarget.distSqr(dest) <= PATH_REPATH_DIST_SQ
+            && (gameTime - prevEvalTick) < 20L) {
+            return;
+        }
+        zain.getNavigation().moveTo(moveGoal.getX() + 0.5, moveGoal.getY(), moveGoal.getZ() + 0.5, speed);
+    }
+
+    /**
+     * Computes or returns a cached admissible 3D octile A* heuristic over a 2-block coarse terrain grid.
+     * Uses mutable BlockPos and chunk-loaded guards to avoid loading chunks or allocating hot-path objects.
+     */
+    public static PathHeuristicResult computeCachedPathHeuristic(
+        BrainContext ctx, ServerLevel sl, String dimId, BlockPos start, BlockPos goal, long gameTime
+    ) {
+        int sBX = start.getX() >> PATH_ASTAR_BUCKET_SHIFT;
+        int sBY = start.getY() >> PATH_ASTAR_BUCKET_SHIFT;
+        int sBZ = start.getZ() >> PATH_ASTAR_BUCKET_SHIFT;
+        int gBX = goal.getX() >> PATH_ASTAR_BUCKET_SHIFT;
+        int gBY = goal.getY() >> PATH_ASTAR_BUCKET_SHIFT;
+        int gBZ = goal.getZ() >> PATH_ASTAR_BUCKET_SHIFT;
+        PathHeuristicKey cacheKey = new PathHeuristicKey(dimId, sBX, sBY, sBZ, gBX, gBY, gBZ);
+
+        synchronized (ctx) {
+            PathHeuristicResult cached = ctx.pathHeuristicCache.get(cacheKey);
+            if (cached != null && !cached.isExpired(gameTime)) {
+                ctx.pathCacheHits++;
+                ctx.lastPathTarget = goal.immutable();
+                ctx.lastPathTargetDim = dimId;
+                ctx.lastPathWaypoint = cached.nextWaypoint();
+                ctx.lastPathCost = cached.estimatedCost();
+                ctx.lastPathReachable = cached.reachable();
+                ctx.lastPathExpandedNodes = cached.expandedNodes();
+                ctx.lastPathCacheHit = true;
+                ctx.lastPathEvalTick = gameTime;
+                return cached;
+            }
+            ctx.pathCacheMisses++;
+        }
+
+        // Trivial close-range fast path
+        if (sBX == gBX && Math.abs(sBY - gBY) <= 1 && sBZ == gBZ) {
+            double direct = octileHeuristic3D(start.getX(), start.getY(), start.getZ(), goal.getX(), goal.getY(), goal.getZ());
+            PathHeuristicResult trivial = new PathHeuristicResult(direct, goal.immutable(), true, gameTime, 0);
+            storePathHeuristic(ctx, cacheKey, dimId, goal, trivial, gameTime);
+            return trivial;
+        }
+
+        int sx = (sBX << PATH_ASTAR_BUCKET_SHIFT);
+        int sy = start.getY();
+        int sz = (sBZ << PATH_ASTAR_BUCKET_SHIFT);
+        int gx = (gBX << PATH_ASTAR_BUCKET_SHIFT);
+        int gy = goal.getY();
+        int gz = (gBZ << PATH_ASTAR_BUCKET_SHIFT);
+
+        long startKey = BlockPos.asLong(sx, sy, sz);
+        PriorityQueue<AStarNode> open = new PriorityQueue<>(32, Comparator.comparingDouble(AStarNode::f));
+        Map<Long, Double> bestG = new HashMap<>(64);
+        Map<Long, Long> cameFrom = new HashMap<>(64);
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+
+        double startH = octileHeuristic3D(sx, sy, sz, gx, gy, gz);
+        bestG.put(startKey, 0.0D);
+        open.add(new AStarNode(startKey, sx, sy, sz, 0.0D, startH));
+
+        long bestFallbackKey = startKey;
+        double bestFallbackH = startH;
+        long foundGoalKey = -1L;
+        int expanded = 0;
+
+        while (!open.isEmpty() && expanded < PATH_ASTAR_MAX_NODES) {
+            AStarNode cur = open.poll();
+            Double recorded = bestG.get(cur.key());
+            if (recorded != null && cur.g() > recorded + 1.0E-4D) continue;
+            expanded++;
+
+            double curH = octileHeuristic3D(cur.x(), cur.y(), cur.z(), gx, gy, gz);
+            if (curH < bestFallbackH) {
+                bestFallbackH = curH;
+                bestFallbackKey = cur.key();
+            }
+            if (Math.abs(cur.x() - gx) <= 2 && Math.abs(cur.z() - gz) <= 2 && Math.abs(cur.y() - gy) <= 3) {
+                foundGoalKey = cur.key();
+                break;
+            }
+
+            for (int i = 0; i < ASTAR_DX.length; i++) {
+                int nx = cur.x() + ASTAR_DX[i];
+                int nz = cur.z() + ASTAR_DZ[i];
+                if (!sl.hasChunk(nx >> 4, nz >> 4)) continue;
+
+                // Evaluate level step first, then 1-block climb or drop
+                int ny = resolveStepY(sl, cursor, nx, cur.y(), nz);
+                if (ny == Integer.MIN_VALUE) continue;
+
+                double terrainPenalty = evaluateTerrainPenalty(sl, cursor, nx, ny, nz, ny - cur.y());
+                if (terrainPenalty >= PATH_UNREACHABLE_PENALTY) continue;
+
+                double ng = cur.g() + ASTAR_STEP_COST[i] + terrainPenalty;
+                long nKey = BlockPos.asLong(nx, ny, nz);
+                Double prevG = bestG.get(nKey);
+                if (prevG != null && ng >= prevG - 1.0E-4D) continue;
+
+                bestG.put(nKey, ng);
+                cameFrom.put(nKey, cur.key());
+                double nh = octileHeuristic3D(nx, ny, nz, gx, gy, gz);
+                open.add(new AStarNode(nKey, nx, ny, nz, ng, ng + nh));
+            }
+        }
+
+        boolean reachable = foundGoalKey != -1L;
+        long targetKey = reachable ? foundGoalKey : bestFallbackKey;
+        BlockPos nextWp = reconstructFirstStepWaypoint(cameFrom, startKey, targetKey, goal);
+        double estCost = reachable
+            ? (bestG.getOrDefault(foundGoalKey, startH) + octileHeuristic3D(
+                BlockPos.getX(foundGoalKey), BlockPos.getY(foundGoalKey), BlockPos.getZ(foundGoalKey), gx, gy, gz))
+            : (bestG.getOrDefault(bestFallbackKey, 0.0D) + bestFallbackH + 24.0D);
+
+        PathHeuristicResult result = new PathHeuristicResult(estCost, nextWp, reachable, gameTime, expanded);
+        storePathHeuristic(ctx, cacheKey, dimId, goal, result, gameTime);
+        return result;
+    }
+
+    private static void storePathHeuristic(
+        BrainContext ctx, PathHeuristicKey key, String dimId, BlockPos goal, PathHeuristicResult res, long gameTime
+    ) {
+        synchronized (ctx) {
+            ctx.pathHeuristicCache.put(key, res);
+            ctx.lastPathTarget = goal.immutable();
+            ctx.lastPathTargetDim = dimId;
+            ctx.lastPathWaypoint = res.nextWaypoint();
+            ctx.lastPathCost = res.estimatedCost();
+            ctx.lastPathReachable = res.reachable();
+            ctx.lastPathExpandedNodes = res.expandedNodes();
+            ctx.lastPathCacheHit = false;
+            ctx.lastPathEvalTick = gameTime;
+        }
+    }
+
+    private static int resolveStepY(ServerLevel sl, BlockPos.MutableBlockPos cursor, int x, int baseY, int z) {
+        if (isCoarseStandable(sl, cursor, x, baseY, z)) return baseY;
+        if (isCoarseStandable(sl, cursor, x, baseY + 1, z)) return baseY + 1;
+        if (isCoarseStandable(sl, cursor, x, baseY - 1, z)) return baseY - 1;
+        if (isCoarseStandable(sl, cursor, x, baseY + 2, z)) return baseY + 2;
+        if (isCoarseStandable(sl, cursor, x, baseY - 2, z)) return baseY - 2;
+        return Integer.MIN_VALUE;
+    }
+
+    private static boolean isCoarseStandable(ServerLevel sl, BlockPos.MutableBlockPos cursor, int x, int y, int z) {
+        if (y <= sl.getMinBuildHeight() + 1 || y >= sl.getMaxBuildHeight() - 2) return false;
+        cursor.set(x, y - 1, z);
+        BlockState floor = sl.getBlockState(cursor);
+        if (floor.is(Blocks.LAVA) || floor.is(Blocks.FIRE) || floor.is(Blocks.SOUL_FIRE) || floor.is(Blocks.MAGMA_BLOCK)) {
+            return false;
+        }
+        boolean solidFloor = !floor.isAir() && !floor.getCollisionShape(sl, cursor).isEmpty();
+        boolean swimmableFloor = floor.is(Blocks.WATER);
+        if (!solidFloor && !swimmableFloor) return false;
+
+        cursor.set(x, y, z);
+        BlockState feet = sl.getBlockState(cursor);
+        if (feet.is(Blocks.LAVA) || feet.is(Blocks.FIRE) || feet.is(Blocks.SOUL_FIRE) || feet.is(Blocks.CACTUS)) {
+            return false;
+        }
+        if (!feet.isAir() && !feet.getCollisionShape(sl, cursor).isEmpty()) return false;
+
+        cursor.set(x, y + 1, z);
+        BlockState head = sl.getBlockState(cursor);
+        return head.isAir() || head.getCollisionShape(sl, cursor).isEmpty();
+    }
+
+    private static double evaluateTerrainPenalty(
+        ServerLevel sl, BlockPos.MutableBlockPos cursor, int x, int y, int z, int deltaY
+    ) {
+        double penalty = Math.abs(deltaY) * 1.1D;
+        cursor.set(x, y, z);
+        BlockState feet = sl.getBlockState(cursor);
+        if (feet.is(Blocks.LAVA) || feet.is(Blocks.FIRE) || feet.is(Blocks.SOUL_FIRE)) {
+            return PATH_UNREACHABLE_PENALTY;
+        }
+        if (feet.is(Blocks.SWEET_BERRY_BUSH) || feet.is(Blocks.CACTUS)) {
+            penalty += 18.0D;
+        } else if (feet.is(Blocks.WATER)) {
+            penalty += 3.5D;
+        }
+        cursor.set(x, y - 1, z);
+        BlockState below = sl.getBlockState(cursor);
+        if (below.is(Blocks.WATER)) penalty += 2.5D;
+        return penalty;
+    }
+
+    private static BlockPos reconstructFirstStepWaypoint(
+        Map<Long, Long> cameFrom, long startKey, long targetKey, BlockPos fallbackGoal
+    ) {
+        if (targetKey == startKey) return fallbackGoal.immutable();
+        long cur = targetKey;
+        long prev = cameFrom.getOrDefault(cur, startKey);
+        int guard = 0;
+        while (prev != startKey && guard++ < PATH_ASTAR_MAX_NODES + 4) {
+            cur = prev;
+            Long next = cameFrom.get(cur);
+            if (next == null) break;
+            prev = next;
+        }
+        // Return the first reachable coarse step away from start for immediate detour steering
+        return new BlockPos(BlockPos.getX(cur), BlockPos.getY(cur), BlockPos.getZ(cur));
+    }
+
+    private static double octileHeuristic3D(int x1, int y1, int z1, int x2, int y2, int z2) {
+        double dx = Math.abs(x1 - x2);
+        double dy = Math.abs(y1 - y2);
+        double dz = Math.abs(z1 - z2);
+        double dMax = Math.max(dx, dz);
+        double dMin = Math.min(dx, dz);
+        return (dMax - dMin) + 1.4142135623730951D * dMin + dy * 1.15D;
     }
 }

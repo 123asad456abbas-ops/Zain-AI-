@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -511,6 +512,8 @@ public final class ZainCognitiveEngine {
     private static final int MAX_OBSERVED_ENTITIES = 64;
     private static final int MAX_FAILURE_TRACKERS = 64;
     private static final int MAX_PROCEDURAL_METHODS = 48;
+    private static final int MAX_CORE_PROCEDURAL_METHODS = 24;
+    private static final int MAX_ENV_PROCEDURAL_METHODS = 24;
     private static final int MAX_QUALITY_HISTORY = 32;
     private static final int MAX_PREDICTIONS = 6;
     private static final int MAX_VERIFIED_SUCCESSES = 64;
@@ -527,6 +530,40 @@ public final class ZainCognitiveEngine {
     private static final long AI_PLAN_MAX_AGE_MS = 5L * 60L * 1000L;
     private static final long VERIFIED_SUCCESS_TTL_MS = 10L * 60L * 1000L;
     private static final double ACTIVE_TASK_STABILITY_BONUS = 8.0D;
+    private static final double W_IMPORTANCE = 0.28D;
+    private static final double W_URGENCY = 0.28D;
+    private static final double W_BENEFIT = 0.22D;
+    private static final double W_OWNER_REL = 0.16D;
+    private static final double W_RISK = 0.22D;
+    private static final double W_RESOURCE_COST = 0.10D;
+    private static final double W_TRAVEL_COST = 0.08D;
+    private static final double MIN_ACTIONABLE_SCORE = 5.0D;
+
+    private static final Comparator<CandidateGoal> CANDIDATE_COMPARATOR = (a, b) -> {
+        int tierCmp = Integer.compare(priorityTier(b), priorityTier(a));
+        if (tierCmp != 0) return tierCmp;
+        int scoreCmp = Double.compare(safeScore(b.utilityScore()), safeScore(a.utilityScore()));
+        if (scoreCmp != 0) return scoreCmp;
+        int urgCmp = Double.compare(safeScore(b.urgency()), safeScore(a.urgency()));
+        if (urgCmp != 0) return urgCmp;
+        return a.goalKey().compareTo(b.goalKey());
+    };
+
+    private static int priorityTier(CandidateGoal c) {
+        if (!c.feasible() || c.kind() == ActionKind.NONE) return 0;
+        if (c.kind() == ActionKind.EMERGENCY_SURVIVAL) return 3;
+        if (c.kind() == ActionKind.ASSIST_OWNER) return 2;
+        return 1;
+    }
+
+    private static double safeScore(double value) {
+        return Double.isFinite(value) ? value : 0.0D;
+    }
+
+    private static boolean isCombatGearKey(String key) {
+        return key.contains("iron") || key.contains("diamond") || key.contains("sword")
+            || key.contains("armor") || key.contains("shield");
+    }
 
     // ---- Per-Entity Transient Working Memory ----
     private static final class EntityCognitiveState {
@@ -539,6 +576,7 @@ public final class ZainCognitiveEngine {
         volatile SelfAwarenessSnapshot lastSelfAwareness;
         volatile ContextualModifiers lastContext;
         volatile CandidateGoal lastChosenGoal;
+        volatile List<CandidateGoal> lastCandidates = List.of();
         volatile SituationalContext lastSituation;
         volatile ActionLease activeLease;
         volatile String lastRoutineHint = "";
@@ -591,6 +629,7 @@ public final class ZainCognitiveEngine {
             lastSelfAwareness = null;
             lastContext = null;
             lastChosenGoal = null;
+            lastCandidates = List.of();
             lastSituation = null;
             activeLease = null;
             lastRoutineHint = "";
@@ -1039,6 +1078,7 @@ public final class ZainCognitiveEngine {
     public static SelfState getLastSelfState() { return entityState((UUID) null).lastSelfState; }
     public static CandidateGoal getLastChosenGoal(UUID entityId) { return entityState(entityId).lastChosenGoal; }
     public static CandidateGoal getLastChosenGoal() { return entityState((UUID) null).lastChosenGoal; }
+    public static List<CandidateGoal> getLastCandidates(UUID entityId) { return entityState(entityId).lastCandidates; }
     public static String getLastVerifiedOutcome(UUID entityId) { return entityState(entityId).lastVerifiedOutcome; }
     public static String getLastVerifiedOutcome() { return entityState((UUID) null).lastVerifiedOutcome; }
     public static SituationalContext getLastSituation(UUID entityId) { return entityState(entityId).lastSituation; }
@@ -1339,7 +1379,7 @@ public final class ZainCognitiveEngine {
         ZainPersonality.PersonalityProfile profile = ZainBrainCore.getEffectiveProfile(data);
         ZainPersonality.BehaviourWeights weights = profile.getWeights();
 
-        List<CandidateGoal> out = new ArrayList<>();
+        List<CandidateGoal> out = new ArrayList<>(20);
         long now = sl.getGameTime();
         ActionLease curLease = getActiveLease(zain.getUUID(), now);
         String activeTaskId = curLease != null && curLease.taskId() != null ? curLease.taskId() : "";
@@ -1353,7 +1393,7 @@ public final class ZainCognitiveEngine {
         BlockPos home = data.getHome(s.dimensionId());
         double distHome = home != null ? Math.sqrt(zain.blockPosition().distSqr(home)) : 0.0D;
         double travelToHome = home != null ? Math.min(80.0D, distHome * 0.6D) : 0.0D;
-        String envPrefix = "env:" + s.dimensionId() + "|" + aw.biomeKey() + "|";
+        String envPrefix = ws.proceduralMethods.isEmpty() ? "" : ("env:" + s.dimensionId() + "|" + aw.biomeKey() + "|");
 
         // 1. Emergency / Safety check (NEVER influenced by personality)
         if (!s.survival().safeToFight()) {
@@ -1707,7 +1747,7 @@ public final class ZainCognitiveEngine {
             }
         }
 
-        out.sort(Comparator.comparingDouble(CandidateGoal::utilityScore).reversed());
+        out.sort(CANDIDATE_COMPARATOR);
         return out;
     }
 
@@ -1715,6 +1755,8 @@ public final class ZainCognitiveEngine {
         Map<String, Integer> required = plan.getMaterialCounts();
         if (required == null || required.isEmpty()) return null;
         SimpleContainer inv = zain.getBackpack();
+        Map<String, Integer> chestTotals = null;
+        int chestWoodTotal = 0;
         int bestMissing = 0;
         String bestGather = null;
         String bestLabel = null;
@@ -1724,7 +1766,7 @@ public final class ZainCognitiveEngine {
             if (need <= 0) continue;
             String gatherKind = null;
             int have = 0;
-            if (key.contains("planks") || key.contains("log") || key.contains("fence") || key.contains("door") || key.contains("slab") && key.contains("oak")) {
+            if (key.contains("planks") || key.contains("log") || key.contains("fence") || key.contains("door") || (key.contains("slab") && key.contains("oak"))) {
                 gatherKind = "wood";
                 have = ZainResourcePlanner.countAllWoodValue(inv);
             } else if (key.equals("cobblestone") || key.equals("stone") || key.equals("stone_bricks") || key.equals("cobbled_deepslate")) {
@@ -1737,16 +1779,26 @@ public final class ZainCognitiveEngine {
                 gatherKind = "coal";
                 have = ZainResourcePlanner.countFuel(inv);
             }
-            if (gatherKind == null) continue;
-            // Subtract confirmed chest reserves so we never falsely report missing stocked materials
-            for (Map<String, Integer> chestMap : data.getAllStorageItemCounts().values()) {
-                for (Map.Entry<String, Integer> ce : chestMap.entrySet()) {
-                    String ck = ce.getKey().replace("minecraft:", "").toLowerCase(Locale.ROOT);
-                    if (ck.equals(key) || (gatherKind.equals("wood") && (ck.endsWith("_log") || ck.endsWith("_planks")))) {
-                        have += ce.getValue();
+            if (gatherKind == null || have >= need) continue;
+            // Lazily aggregate confirmed chest reserves once instead of rescanning all chests per material
+            if (chestTotals == null) {
+                chestTotals = new java.util.HashMap<>();
+                for (Map<String, Integer> chestMap : data.getAllStorageItemCounts().values()) {
+                    for (Map.Entry<String, Integer> ce : chestMap.entrySet()) {
+                        String ck = ce.getKey().replace("minecraft:", "").toLowerCase(Locale.ROOT);
+                        int qty = ce.getValue();
+                        chestTotals.merge(ck, qty, Integer::sum);
+                        if (ck.endsWith("_log") || ck.endsWith("_planks")) {
+                            chestWoodTotal += qty;
+                        }
                     }
                 }
             }
+            int chestAdd = "wood".equals(gatherKind) ? chestWoodTotal : chestTotals.getOrDefault(key, 0);
+            if ("wood".equals(gatherKind) && !key.endsWith("_log") && !key.endsWith("_planks")) {
+                chestAdd += chestTotals.getOrDefault(key, 0);
+            }
+            have += chestAdd;
             int missing = need - have;
             if (missing > bestMissing) {
                 bestMissing = missing;
@@ -1802,7 +1854,7 @@ public final class ZainCognitiveEngine {
                 personalityDelta += weights.buildPriority();
             } else if (kind == ActionKind.MINE || kind == ActionKind.CRAFT) {
                 personalityDelta += weights.resourcePriority();
-                if (key.contains("iron") || key.contains("diamond") || key.contains("sword") || key.contains("armor") || key.contains("shield")) {
+                if (isCombatGearKey(key)) {
                     personalityDelta += weights.combatWeight() * 0.5D;
                 }
             } else if (kind == ActionKind.RETURN_HOME_SAFE) {
@@ -1817,33 +1869,56 @@ public final class ZainCognitiveEngine {
             personalityDelta += weights.combatWeight() * 0.4D + weights.socialWeight() * 0.5D;
         }
 
-        // Environment-keyed learning adjustment (rewards proven strategies, penalizes repeated local failures)
+        // Environment-keyed + global strategy learning blend (skip allocations when no methods recorded yet)
         double learningDelta = 0.0D;
-        ProceduralMethod envPm = ws.proceduralMethods.get(envPrefix + key);
-        if (envPm != null) {
-            int total = envPm.successCount() + envPm.failCount();
-            if (total >= 2) {
-                double rate = (double) envPm.successCount() / total;
-                learningDelta = (rate - 0.5D) * 14.0D; // -7 .. +7
+        if (!ws.proceduralMethods.isEmpty()) {
+            ProceduralMethod envPm = envPrefix.isEmpty() ? null : ws.proceduralMethods.get(envPrefix + key);
+            ProceduralMethod basePm = ws.proceduralMethods.get(key);
+            double envDelta = 0.0D;
+            double envWeight = 0.0D;
+            if (envPm != null) {
+                int eTotal = envPm.successCount() + envPm.failCount();
+                if (eTotal >= 2) {
+                    double eRate = (double) envPm.successCount() / eTotal;
+                    double eConf = Math.min(1.0D, eTotal / 5.0D);
+                    envDelta = (eRate - 0.5D) * 14.0D * eConf;
+                    envWeight = 0.70D;
+                }
+            }
+            double baseDelta = 0.0D;
+            double baseWeight = 0.0D;
+            if (basePm != null) {
+                int bTotal = basePm.successCount() + basePm.failCount();
+                if (bTotal >= 2) {
+                    double bRate = (double) basePm.successCount() / bTotal;
+                    double bConf = Math.min(1.0D, bTotal / 6.0D);
+                    baseDelta = (bRate - 0.5D) * 10.0D * bConf;
+                    baseWeight = envWeight > 0.0D ? 0.30D : 1.0D;
+                }
+            }
+            if (envWeight + baseWeight > 0.0D) {
+                learningDelta = (envDelta * envWeight) + (baseDelta * baseWeight);
             }
         }
 
-        double score = (importance * 0.28D)
-            + (urgency * 0.28D)
-            + (benefit * 0.22D)
-            + (ownerRel * 0.16D)
-            - (effectiveRisk * 0.22D)
-            - (resourceCost * 0.10D)
-            - (travelCost * 0.08D)
-            + alternativeDelta
-            + progressBonus
-            + personalityDelta
-            + contextDelta
-            + learningDelta
-            - failPenalty
-            - feasPenalty;
+        double score = safeScore(
+            (importance * W_IMPORTANCE)
+                + (urgency * W_URGENCY)
+                + (benefit * W_BENEFIT)
+                + (ownerRel * W_OWNER_REL)
+                - (effectiveRisk * W_RISK)
+                - (resourceCost * W_RESOURCE_COST)
+                - (travelCost * W_TRAVEL_COST)
+                + alternativeDelta
+                + progressBonus
+                + personalityDelta
+                + contextDelta
+                + learningDelta
+                - failPenalty
+                - feasPenalty
+        );
 
-        if (es.lastScoreBreakdowns.size() >= MAX_SCORE_BREAKDOWNS) {
+        if (!es.lastScoreBreakdowns.containsKey(key) && es.lastScoreBreakdowns.size() >= MAX_SCORE_BREAKDOWNS) {
             trimBoundedMap(es.lastScoreBreakdowns, MAX_SCORE_BREAKDOWNS - 1);
         }
         es.lastScoreBreakdowns.put(key, new DecisionScoreBreakdown(
@@ -2035,10 +2110,10 @@ public final class ZainCognitiveEngine {
         ws.failureContexts.entrySet().removeIf(e -> !ws.failureCooldownUntil.containsKey(e.getKey()));
         es.observedEntities.entrySet().removeIf(e -> (nowTick - e.getValue().lastSeenTick()) > REMEMBERED_OBS_TICKS);
         es.recentVerifiedSuccesses.entrySet().removeIf(e -> (System.currentTimeMillis() - e.getValue()) > VERIFIED_SUCCESS_TTL_MS);
-        trimBoundedMap(ws.shortTermFailures, MAX_FAILURE_TRACKERS);
-        trimBoundedMap(ws.failureCooldownUntil, MAX_FAILURE_TRACKERS);
-        trimBoundedMap(ws.failureContexts, MAX_FAILURE_CONTEXTS);
-        trimBoundedMap(ws.proceduralMethods, MAX_PROCEDURAL_METHODS);
+        trimByMetric(ws.shortTermFailures, MAX_FAILURE_TRACKERS, Comparator.comparingInt(Map.Entry::getValue));
+        trimByMetric(ws.failureCooldownUntil, MAX_FAILURE_TRACKERS, Comparator.comparingLong(Map.Entry::getValue));
+        trimByMetric(ws.failureContexts, MAX_FAILURE_CONTEXTS, Comparator.comparingLong(e -> e.getValue().gameTime()));
+        trimProceduralMethods(ws.proceduralMethods);
         trimBoundedMap(es.lastScoreBreakdowns, MAX_SCORE_BREAKDOWNS);
 
         if (data != null && !ws.proceduralMethods.isEmpty()) {
@@ -2068,6 +2143,41 @@ public final class ZainCognitiveEngine {
         }
     }
 
+    private static <V> void trimByMetric(Map<String, V> map, int maxSize, Comparator<Map.Entry<String, V>> evictFirstOrder) {
+        if (map.size() <= maxSize) return;
+        List<Map.Entry<String, V>> entries = new ArrayList<>(map.entrySet());
+        entries.sort(evictFirstOrder);
+        int toRemove = entries.size() - maxSize;
+        for (int i = 0; i < toRemove; i++) {
+            map.remove(entries.get(i).getKey());
+        }
+    }
+
+    /**
+     * Bounds core goalKey entries and biome-specific "env:" entries separately so local biome history
+     * never evicts core learned strategy stats, evicting the oldest-used entries first.
+     */
+    private static void trimProceduralMethods(Map<String, ProceduralMethod> map) {
+        if (map.size() <= MAX_PROCEDURAL_METHODS) return;
+        List<Map.Entry<String, ProceduralMethod>> coreEntries = new ArrayList<>();
+        List<Map.Entry<String, ProceduralMethod>> envEntries = new ArrayList<>();
+        for (Map.Entry<String, ProceduralMethod> e : map.entrySet()) {
+            if (e.getKey().startsWith("env:")) envEntries.add(e);
+            else coreEntries.add(e);
+        }
+        if (envEntries.size() > MAX_ENV_PROCEDURAL_METHODS) {
+            envEntries.sort(Comparator.comparingLong(e -> e.getValue().lastUsedTick()));
+            int toRemove = envEntries.size() - MAX_ENV_PROCEDURAL_METHODS;
+            for (int i = 0; i < toRemove; i++) map.remove(envEntries.get(i).getKey());
+        }
+        if (coreEntries.size() > MAX_CORE_PROCEDURAL_METHODS) {
+            coreEntries.sort(Comparator.comparingLong(e -> e.getValue().lastUsedTick()));
+            int toRemove = coreEntries.size() - MAX_CORE_PROCEDURAL_METHODS;
+            for (int i = 0; i < toRemove; i++) map.remove(coreEntries.get(i).getKey());
+        }
+        trimByMetric(map, MAX_PROCEDURAL_METHODS, Comparator.comparingLong(e -> e.getValue().lastUsedTick()));
+    }
+
     /**
      * Runs one complete per-entity Cognitive Brain think cycle:
      * OBSERVE (cached) -> SELF-AWARENESS -> CONTEXT -> SITUATION -> PREDICT -> STRATEGIC PLAN -> DECIDE -> CONSEQUENCE CHECK -> CONSOLIDATE.
@@ -2086,10 +2196,12 @@ public final class ZainCognitiveEngine {
 
         if (sit.shouldHoldPosition()) {
             es.lastChosenGoal = null;
+            es.lastCandidates = List.of();
             return null;
         }
 
         List<CandidateGoal> candidates = generateCandidates(zain, sl, data, p, s, owner);
+        es.lastCandidates = List.copyOf(candidates);
 
         // Predictive consequence evaluation for top candidates (bounded to top 4 to stay fast)
         List<ConsequenceEstimate> estimates = new ArrayList<>();
@@ -2099,16 +2211,27 @@ public final class ZainCognitiveEngine {
         }
         es.lastConsequences = List.copyOf(estimates);
 
+        // Candidates are pre-sorted by priorityTier desc -> utilityScore desc -> urgency desc -> goalKey asc
         CandidateGoal chosen = null;
-        for (CandidateGoal c : candidates) {
-            if (c.feasible() && c.kind() != ActionKind.NONE && c.utilityScore() > 5.0D) {
-                chosen = c;
-                break;
+        if (!candidates.isEmpty()) {
+            CandidateGoal top = candidates.get(0);
+            int topTier = priorityTier(top);
+            if (topTier >= 2 || (topTier == 1 && top.utilityScore() > MIN_ACTIONABLE_SCORE)) {
+                chosen = top;
             }
         }
         // If predictive check flags a critical preparation gap on an ordinary goal, pivot to its mitigation goal when feasible
         if (chosen != null && chosen.kind() != ActionKind.EMERGENCY_SURVIVAL && chosen.kind() != ActionKind.ASSIST_OWNER) {
-            ConsequenceEstimate est = evaluateConsequences(zain, sl, data, p, s, aw, chosen);
+            ConsequenceEstimate est = null;
+            for (ConsequenceEstimate existing : estimates) {
+                if (existing.goalKey().equals(chosen.goalKey())) {
+                    est = existing;
+                    break;
+                }
+            }
+            if (est == null) {
+                est = evaluateConsequences(zain, sl, data, p, s, aw, chosen);
+            }
             if (!est.mitigationGoalKey().isEmpty() && est.riskScore() >= 55.0D) {
                 for (CandidateGoal alt : candidates) {
                     if (alt.goalKey().equals(est.mitigationGoalKey()) && alt.feasible() && alt.kind() != ActionKind.NONE) {
@@ -2158,7 +2281,12 @@ public final class ZainCognitiveEngine {
         boolean hasBoat = ZainInventoryManager.countItem(inv, Items.OAK_BOAT) > 0
             || ZainInventoryManager.countItem(inv, Items.SPRUCE_BOAT) > 0
             || ZainInventoryManager.countItem(inv, Items.BIRCH_BOAT) > 0
-            || ZainInventoryManager.countItem(inv, Items.DARK_OAK_BOAT) > 0;
+            || ZainInventoryManager.countItem(inv, Items.JUNGLE_BOAT) > 0
+            || ZainInventoryManager.countItem(inv, Items.ACACIA_BOAT) > 0
+            || ZainInventoryManager.countItem(inv, Items.DARK_OAK_BOAT) > 0
+            || ZainInventoryManager.countItem(inv, Items.MANGROVE_BOAT) > 0
+            || ZainInventoryManager.countItem(inv, Items.CHERRY_BOAT) > 0
+            || ZainInventoryManager.countItem(inv, Items.BAMBOO_RAFT) > 0;
         String weather = p.world().isThundering() ? "thunder" : (p.world().isRaining() ? "rain" : "clear");
         boolean isNight = !p.world().isDay() && s.inOverworld();
 
@@ -2429,10 +2557,38 @@ public final class ZainCognitiveEngine {
             StrategicHorizon.LONG_TERM, List.of("mt_iron", "st_food"), ActionKind.EXPLORE, "scout", 1,
             es.taskDiscoveryCount >= 3, aw.pickaxeTier() >= 3 && aw.armorDefense() >= 12 && !aw.isNight(), activeKey, "world discovery"));
 
-        if (nodes.size() > MAX_STRATEGIC_NODES) {
-            nodes = new ArrayList<>(nodes.subList(0, MAX_STRATEGIC_NODES));
+        // Enforce prerequisite dependencies: a node is READY only when every node in dependsOn is DONE
+        Set<String> doneNodeIds = new HashSet<>();
+        for (StrategicPlanNode n : nodes) {
+            if (n.status() == PlanNodeStatus.DONE) {
+                doneNodeIds.add(n.nodeId());
+            }
         }
-        es.strategicPlan = List.copyOf(nodes);
+        List<StrategicPlanNode> resolved = new ArrayList<>(nodes.size());
+        for (StrategicPlanNode n : nodes) {
+            if (n.status() == PlanNodeStatus.READY && !n.dependsOn().isEmpty()) {
+                boolean depsDone = true;
+                for (String depId : n.dependsOn()) {
+                    if (!doneNodeIds.contains(depId)) {
+                        depsDone = false;
+                        break;
+                    }
+                }
+                if (!depsDone) {
+                    resolved.add(new StrategicPlanNode(
+                        n.nodeId(), n.goalKey(), n.label(), n.horizon(), n.dependsOn(),
+                        n.kind(), n.targetParam(), n.targetCount(), PlanNodeStatus.BLOCKED, n.reason()
+                    ));
+                    continue;
+                }
+            }
+            resolved.add(n);
+        }
+
+        if (resolved.size() > MAX_STRATEGIC_NODES) {
+            resolved = new ArrayList<>(resolved.subList(0, MAX_STRATEGIC_NODES));
+        }
+        es.strategicPlan = List.copyOf(resolved);
         return es.strategicPlan;
     }
 
@@ -2493,22 +2649,61 @@ public final class ZainCognitiveEngine {
         SelfState s = es.lastSelfState != null ? es.lastSelfState : evaluateSelf(zain, sl, data);
         PerceptionSnapshot p = es.lastPerception;
 
-        String altKey = switch (stalledKind) {
-            case MINE -> (s.pickaxeDamaged() && ZainResourcePlanner.pickNextCraftableUpgrade(zain, data.getGearShareMode()) != null)
-                ? "craft:" + ZainResourcePlanner.pickNextCraftableUpgrade(zain, data.getGearShareMode())
-                : (p != null && p.hasNearbyChest() ? "storage:deposit" : "explore:scout");
-            case GATHER_FOOD -> (p != null && p.nearbyMatureCrops() > 0) ? "farm:crops" : "explore:scout";
-            case FARM -> "food:gather";
-            case CRAFT -> "mine:wood";
-            case DEPOSIT_STORAGE -> (s.woodValue() >= 8) ? "craft:chest" : "mine:wood";
-            case EXPLORE -> (s.hasHome() ? "home:night_return" : "mine:iron");
-            default -> "explore:scout";
-        };
-        if (altKey.equals(stalledGoalKey)) altKey = "explore:scout";
+        String nextCraft = s.pickaxeDamaged()
+            ? ZainResourcePlanner.pickNextCraftableUpgrade(zain, data.getGearShareMode())
+            : null;
+        List<String> altOptions = new ArrayList<>();
+        switch (stalledKind) {
+            case MINE -> {
+                if (nextCraft != null) altOptions.add("craft:" + nextCraft);
+                if (s.bagNearlyFull() && p != null && p.hasNearbyChest()) altOptions.add("storage:deposit");
+                altOptions.add("explore:scout");
+                if (s.hasHome()) altOptions.add("home:night_return");
+            }
+            case GATHER_FOOD -> {
+                if (p != null && p.nearbyMatureCrops() > 0) altOptions.add("farm:crops");
+                altOptions.add("explore:scout");
+            }
+            case FARM -> {
+                altOptions.add("food:gather");
+                altOptions.add("explore:scout");
+            }
+            case CRAFT -> {
+                altOptions.add("mine:wood");
+                altOptions.add("mine:stone");
+            }
+            case DEPOSIT_STORAGE -> {
+                if (s.woodValue() >= 8) altOptions.add("craft:chest");
+                altOptions.add("mine:wood");
+            }
+            case EXPLORE -> {
+                if (s.hasHome()) altOptions.add("home:night_return");
+                if (s.canMineIron()) altOptions.add("mine:iron");
+                altOptions.add("mine:wood");
+            }
+            default -> {
+                altOptions.add("explore:scout");
+                if (s.hasHome()) altOptions.add("home:night_return");
+            }
+        }
+        String altKey = null;
+        for (String candidate : altOptions) {
+            if (!candidate.equals(stalledGoalKey) && !isCoolingDown(data, candidate, nowTick)) {
+                altKey = candidate;
+                break;
+            }
+        }
+        if (altKey == null) {
+            altKey = !altOptions.isEmpty() && !altOptions.get(0).equals(stalledGoalKey)
+                ? altOptions.get(0) : "explore:scout";
+        }
         if (cause == FailureCategory.NAVIGATION) {
             zain.getNavigation().stop();
         }
-        int metric = countSpecificTarget(zain, stalledKind, "");
+        int colonIdx = stalledGoalKey.indexOf(':');
+        String targetParam = (colonIdx >= 0 && colonIdx + 1 < stalledGoalKey.length())
+            ? stalledGoalKey.substring(colonIdx + 1) : "";
+        int metric = countSpecificTarget(zain, stalledKind, targetParam);
         SelfCorrectionState sc = new SelfCorrectionState(
             stalledGoalKey, cause, altKey,
             "stalled (" + (detail == null ? cause.name() : detail) + ") — trying " + altKey,
@@ -2686,7 +2881,7 @@ public final class ZainCognitiveEngine {
             int eFail = (envPrev != null ? envPrev.failCount() : 0) + (succeeded ? 0 : 1);
             ws.proceduralMethods.put(envKey, new ProceduralMethod(envKey, eOk, eFail, gameTime, detail == null ? "" : detail));
         }
-        trimBoundedMap(ws.proceduralMethods, MAX_PROCEDURAL_METHODS);
+        trimProceduralMethods(ws.proceduralMethods);
 
         synchronized (ws.qualityHistory) {
             if (ws.qualityHistory.size() >= MAX_QUALITY_HISTORY) ws.qualityHistory.pollFirst();
@@ -2699,7 +2894,7 @@ public final class ZainCognitiveEngine {
             ws.failureContexts.remove(goalKey);
             es.recentVerifiedSuccesses.put(goalKey, System.currentTimeMillis());
             if (es.recentVerifiedSuccesses.size() > MAX_VERIFIED_SUCCESSES) {
-                trimBoundedMap(es.recentVerifiedSuccesses, MAX_VERIFIED_SUCCESSES);
+                trimByMetric(es.recentVerifiedSuccesses, MAX_VERIFIED_SUCCESSES, Comparator.comparingLong(Map.Entry::getValue));
             }
             es.lastVerifiedOutcome = "OK: " + goalKey + (detail == null || detail.isEmpty() ? "" : " (" + detail + ")");
             rememberShortTerm(es.entityId, "Verified success: " + goalKey + (detail == null || detail.isEmpty() ? "" : " — " + detail));
@@ -2714,9 +2909,9 @@ public final class ZainCognitiveEngine {
             long cd = Math.min(6000L, 400L * fails);
             ws.failureCooldownUntil.put(goalKey, gameTime + cd);
             ws.failureContexts.put(goalKey, captureFailureContext(es.lastSelfState, es.lastPerception, gameTime));
-            trimBoundedMap(ws.shortTermFailures, MAX_FAILURE_TRACKERS);
-            trimBoundedMap(ws.failureCooldownUntil, MAX_FAILURE_TRACKERS);
-            trimBoundedMap(ws.failureContexts, MAX_FAILURE_CONTEXTS);
+            trimByMetric(ws.shortTermFailures, MAX_FAILURE_TRACKERS, Comparator.comparingInt(Map.Entry::getValue));
+            trimByMetric(ws.failureCooldownUntil, MAX_FAILURE_TRACKERS, Comparator.comparingLong(Map.Entry::getValue));
+            trimByMetric(ws.failureContexts, MAX_FAILURE_CONTEXTS, Comparator.comparingLong(e -> e.getValue().gameTime()));
             es.lastVerifiedOutcome = "FAIL(" + fails + "/" + cat.name() + "): " + goalKey + " (" + detail + ")";
             rememberShortTerm(es.entityId, "Recorded failure [" + cat.name() + "]: " + goalKey + " — " + detail);
             if (data != null && fails >= 2) {
@@ -2843,6 +3038,10 @@ public final class ZainCognitiveEngine {
                 int hits = es.assistHitsLanded - vt.startAssistHits();
                 int kills = es.assistKills - vt.startAssistKills();
                 PerceptionSnapshot p = es.lastPerception;
+                boolean freshPerception = p != null && (gameTime - p.gameTime()) <= CURRENT_OBS_TICKS;
+                if (!freshPerception) {
+                    p = perceive(zain, sl, owner);
+                }
                 boolean threatCleared = p != null && p.visibleReachableHostiles() == 0;
                 boolean ownerSafe = owner == null || !owner.isAlive() || owner.getHealth() >= 10.0f;
                 if ((hits > 0 || kills > 0) && (threatCleared || kills > 0)) {
@@ -3048,6 +3247,50 @@ public final class ZainCognitiveEngine {
         if (vt != null) sb.append(" | Task[").append(vt.phase().name()).append("]: ").append(vt.goalKey());
         sb.append(" | Verify: ").append(es.lastVerifiedOutcome);
         return sb.toString();
+    }
+
+    public record DebugMemorySummary(String line1, String line2) {}
+
+    /**
+     * Compact, thread-safe snapshot of Zain's live cognitive & procedural memory state for the debug overlay.
+     */
+    public static DebugMemorySummary buildDebugMemorySummary(UUID entityId, ZainSavedData data) {
+        EntityCognitiveState es = entityState(entityId);
+        WorldLearningState ws = worldState(data);
+        int totalMethods = ws.proceduralMethods.size();
+        int envMethods = 0;
+        for (String k : ws.proceduralMethods.keySet()) {
+            if (k != null && k.startsWith("env:")) envMethods++;
+        }
+        int coreMethods = Math.max(0, totalMethods - envMethods);
+        int failTrackers = ws.shortTermFailures.size();
+        int cooldowns = ws.failureCooldownUntil.size();
+        int obsEntities = es.observedEntities.size();
+        int seenBiomes;
+        synchronized (es.seenBiomes) {
+            seenBiomes = es.seenBiomes.size();
+        }
+        int verifiedCount = es.recentVerifiedSuccesses.size();
+        int waypoints = data != null ? data.getWaypoints().size() : 0;
+        int hazards = data != null ? data.getDangerSpots().size() : 0;
+        int boardTasks = data != null ? data.getBrainTasks().size() : 0;
+        VerificationTarget vt = es.activeVerification;
+        String verifyStr = vt != null ? (vt.phase().name() + ":" + vt.goalKey()) : "idle";
+        String outcome = (es.lastVerifiedOutcome == null || es.lastVerifiedOutcome.isBlank())
+            ? "Ready" : es.lastVerifiedOutcome;
+
+        String line1 = "Methods:" + coreMethods + "+" + envMethods + "env"
+            + " | Fails:" + failTrackers
+            + " | CD:" + cooldowns
+            + " | Obs:" + obsEntities
+            + " | Biomes:" + seenBiomes;
+        String line2 = "Verified:" + verifiedCount
+            + " | WP:" + waypoints
+            + " | Haz:" + hazards
+            + " | Board:" + boardTasks
+            + " | Vrf:" + verifyStr
+            + " (" + outcome + ")";
+        return new DebugMemorySummary(line1, line2);
     }
 
     public static String buildCognitiveSummary() {

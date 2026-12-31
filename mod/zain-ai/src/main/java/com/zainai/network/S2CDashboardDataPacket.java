@@ -1,8 +1,11 @@
 package com.zainai.network;
 
 import com.zainai.brain.ZainBrainCore;
+import com.zainai.brain.ZainCognitiveEngine;
 import com.zainai.brain.ZainUnifiedBrainEngine;
 import com.zainai.building.BuildPlan;
+import com.zainai.data.SkillSet;
+import com.zainai.data.SkillType;
 import com.zainai.data.ZainSavedData;
 import com.zainai.data.ZainWorldChronicle;
 import com.zainai.entity.ZainEntity;
@@ -42,6 +45,7 @@ public final class S2CDashboardDataPacket {
     public static final int MAX_ACTIVITY = 20;
     public static final int MAX_HISTORY = 45;
     public static final int MAX_BACKPACK_SLOTS = 36;
+    public static final int MAX_SKILLS = 16;
 
     public record TaskRow(
         String id,
@@ -134,6 +138,38 @@ public final class S2CDashboardDataPacket {
         }
     }
 
+    public record SkillRow(
+        String key,
+        String label,
+        int level,
+        int xpIntoLevel,
+        int xpRequired,
+        int totalXp,
+        String bonusText
+    ) {
+        public void encode(FriendlyByteBuf buf) {
+            buf.writeUtf(safe(key, 24), 24);
+            buf.writeUtf(safe(label, 24), 24);
+            buf.writeVarInt(level);
+            buf.writeVarInt(xpIntoLevel);
+            buf.writeVarInt(xpRequired);
+            buf.writeVarInt(totalXp);
+            buf.writeUtf(safe(bonusText, 40), 40);
+        }
+
+        public static SkillRow decode(FriendlyByteBuf buf) {
+            return new SkillRow(
+                buf.readUtf(24),
+                buf.readUtf(24),
+                buf.readVarInt(),
+                buf.readVarInt(),
+                buf.readVarInt(),
+                buf.readVarInt(),
+                buf.readUtf(40)
+            );
+        }
+    }
+
     // Core permissions & companion status
     public final boolean canControl;
     public final boolean zainOnline;
@@ -200,6 +236,18 @@ public final class S2CDashboardDataPacket {
     // History
     public final List<String> historyEntries;
 
+    // Live AI debug overlay telemetry
+    public final String debugActiveGoal;
+    public final String debugGoalMeta;
+    public final String debugPathTarget;
+    public final String debugPathStats;
+    public final String debugMemoryState;
+    public final String debugMemoryDetail;
+    public final String debugLastDecision;
+
+    // Persistent skill progression (Mining, Farming, Combat, Building + secondary skills)
+    public final List<SkillRow> skills;
+
     public S2CDashboardDataPacket(
         boolean canControl,
         boolean zainOnline,
@@ -250,7 +298,15 @@ public final class S2CDashboardDataPacket {
         List<String> activityLog,
         String lastCommandStatus,
         String lastCommandResponse,
-        List<String> historyEntries
+        List<String> historyEntries,
+        String debugActiveGoal,
+        String debugGoalMeta,
+        String debugPathTarget,
+        String debugPathStats,
+        String debugMemoryState,
+        String debugMemoryDetail,
+        String debugLastDecision,
+        List<SkillRow> skills
     ) {
         this.canControl = canControl;
         this.zainOnline = zainOnline;
@@ -302,6 +358,14 @@ public final class S2CDashboardDataPacket {
         this.lastCommandStatus = safe(lastCommandStatus, 32);
         this.lastCommandResponse = safe(lastCommandResponse, 180);
         this.historyEntries = historyEntries == null ? List.of() : historyEntries;
+        this.debugActiveGoal = safe(debugActiveGoal, 128);
+        this.debugGoalMeta = safe(debugGoalMeta, 128);
+        this.debugPathTarget = safe(debugPathTarget, 128);
+        this.debugPathStats = safe(debugPathStats, 128);
+        this.debugMemoryState = safe(debugMemoryState, 160);
+        this.debugMemoryDetail = safe(debugMemoryDetail, 160);
+        this.debugLastDecision = safe(debugLastDecision, 160);
+        this.skills = skills == null ? List.of() : skills;
     }
 
     public static S2CDashboardDataPacket fromServer(
@@ -588,6 +652,61 @@ public final class S2CDashboardDataPacket {
             }
         }
 
+        // ---- REAL-TIME DEBUG OVERLAY TELEMETRY ----
+        String dbgActiveGoal;
+        String dbgGoalMeta;
+        String dbgPathTarget;
+        String dbgPathStats;
+        String dbgMemoryState;
+        String dbgMemoryDetail;
+        String dbgLastDecision;
+        if (online) {
+            ZainUnifiedBrainEngine.DebugTelemetry dt = ZainUnifiedBrainEngine.buildDebugTelemetry(zain.getUUID(), zain.blockPosition());
+            ZainCognitiveEngine.DebugMemorySummary dm = ZainCognitiveEngine.buildDebugMemorySummary(zain.getUUID(), data);
+            dbgActiveGoal = dt.activeGoal();
+            dbgGoalMeta = dt.goalMeta();
+            dbgPathTarget = dt.pathTarget();
+            dbgPathStats = dt.pathStats();
+            dbgMemoryState = dm.line1();
+            dbgMemoryDetail = dm.line2();
+            dbgLastDecision = dt.lastDecision();
+        } else {
+            dbgActiveGoal = "OFFLINE";
+            dbgGoalMeta = "Stage:OFFLINE | Lease:none | Q:0/" + ZainUnifiedBrainEngine.MAX_TASK_QUEUE;
+            dbgPathTarget = "NONE (offline)";
+            dbgPathStats = "A*:n/a | Hit:0% (0/0) | Cache:0/32";
+            dbgMemoryState = "WP:" + data.getWaypoints().size() + " | Haz:" + data.getDangerSpots().size() + " | Board:" + data.getBrainTasks().size();
+            dbgMemoryDetail = "Vrf:offline";
+            dbgLastDecision = data.getLastDecisionReason().isBlank() ? "offline" : data.getLastDecisionReason();
+        }
+
+        // ---- SKILL PROGRESSION (persisted in ZainSavedData; works even offline) ----
+        SkillSet skillSet = data.getSkills();
+        List<SkillRow> skillRows = new ArrayList<>(SkillType.values().length);
+        SkillType[] orderedSkills = {
+            SkillType.MINING,
+            SkillType.FARMING,
+            SkillType.COMBAT,
+            SkillType.BUILDING,
+            SkillType.EXPLORATION,
+            SkillType.CRAFTING,
+            SkillType.SURVIVAL,
+            SkillType.NAVIGATION,
+            SkillType.RESOURCE_MANAGEMENT,
+            SkillType.TEAMWORK
+        };
+        for (SkillType st : orderedSkills) {
+            skillRows.add(new SkillRow(
+                st.name(),
+                formatSkillLabel(st),
+                skillSet.getLevel(st),
+                skillSet.getXpIntoCurrentLevel(st),
+                skillSet.getXpRequiredForNext(st),
+                skillSet.getXp(st),
+                formatSkillBonus(skillSet, st)
+            ));
+        }
+
         return new S2CDashboardDataPacket(
             canControl, online, stateLabel, moodLabel, activity, zCoords, zDim, day,
             online && zain.isAutonomous(),
@@ -619,8 +738,46 @@ public final class S2CDashboardDataPacket {
             actLog,
             cmdStatus == null ? "" : cmdStatus,
             cmdResponse == null ? "" : cmdResponse,
-            histLines
+            histLines,
+            dbgActiveGoal,
+            dbgGoalMeta,
+            dbgPathTarget,
+            dbgPathStats,
+            dbgMemoryState,
+            dbgMemoryDetail,
+            dbgLastDecision,
+            skillRows
         );
+    }
+
+    private static String formatSkillLabel(SkillType st) {
+        return switch (st) {
+            case MINING -> "Mining";
+            case FARMING -> "Farming";
+            case COMBAT -> "Combat";
+            case BUILDING -> "Building";
+            case EXPLORATION -> "Exploration";
+            case CRAFTING -> "Crafting";
+            case SURVIVAL -> "Survival";
+            case NAVIGATION -> "Navigation";
+            case RESOURCE_MANAGEMENT -> "Resources";
+            case TEAMWORK -> "Teamwork";
+        };
+    }
+
+    private static String formatSkillBonus(SkillSet ss, SkillType st) {
+        return switch (st) {
+            case MINING -> String.format(Locale.ROOT, "%.2fx speed", ss.miningSpeedMultiplier());
+            case FARMING -> String.format(Locale.ROOT, "+%.1f%% yield", ss.farmingBonusYieldChance() * 100f);
+            case COMBAT -> String.format(Locale.ROOT, "+%.1f dmg", ss.combatDamageBonus());
+            case BUILDING -> ss.buildCooldownTicks() + "t delay";
+            case EXPLORATION -> "+" + ss.explorationBonusRadius() + " scan";
+            case CRAFTING -> String.format(Locale.ROOT, "+%.1f%% eff", ss.craftingEfficiencyBonus() * 100f);
+            case SURVIVAL -> String.format(Locale.ROOT, "%.2fx heal", ss.survivalHealMultiplier());
+            case NAVIGATION -> String.format(Locale.ROOT, "%.2fx pace", ss.navigationSpeedBonus());
+            case RESOURCE_MANAGEMENT -> String.format(Locale.ROOT, "+%.0f%% buf", ss.storageEfficiencyBonus() * 100f);
+            case TEAMWORK -> "+" + ss.teamworkSupportRadiusBonus() + " range";
+        };
     }
 
     private static int[] tryParseCoords(String coords) {
@@ -751,6 +908,19 @@ public final class S2CDashboardDataPacket {
         buf.writeUtf(msg.lastCommandResponse, 180);
 
         writeStringList(buf, msg.historyEntries, 180);
+
+        buf.writeUtf(msg.debugActiveGoal, 128);
+        buf.writeUtf(msg.debugGoalMeta, 128);
+        buf.writeUtf(msg.debugPathTarget, 128);
+        buf.writeUtf(msg.debugPathStats, 128);
+        buf.writeUtf(msg.debugMemoryState, 160);
+        buf.writeUtf(msg.debugMemoryDetail, 160);
+        buf.writeUtf(msg.debugLastDecision, 160);
+
+        buf.writeVarInt(Math.min(MAX_SKILLS, msg.skills.size()));
+        for (int i = 0; i < Math.min(MAX_SKILLS, msg.skills.size()); i++) {
+            msg.skills.get(i).encode(buf);
+        }
     }
 
     public static S2CDashboardDataPacket decode(FriendlyByteBuf buf) {
@@ -821,6 +991,18 @@ public final class S2CDashboardDataPacket {
         String cmdResp = buf.readUtf(180);
         List<String> hist = readStringList(buf, MAX_HISTORY, 180);
 
+        String dbgActiveGoal = buf.readUtf(128);
+        String dbgGoalMeta = buf.readUtf(128);
+        String dbgPathTarget = buf.readUtf(128);
+        String dbgPathStats = buf.readUtf(128);
+        String dbgMemoryState = buf.readUtf(160);
+        String dbgMemoryDetail = buf.readUtf(160);
+        String dbgLastDecision = buf.readUtf(160);
+
+        int skCount = Math.max(0, Math.min(MAX_SKILLS, buf.readVarInt()));
+        List<SkillRow> skills = new ArrayList<>(skCount);
+        for (int i = 0; i < skCount; i++) skills.add(SkillRow.decode(buf));
+
         return new S2CDashboardDataPacket(
             canControl, online, state, mood, act, zCoords, zDim, day, auto, paused, ind, owner,
             tasks, compTot, failTot,
@@ -828,7 +1010,9 @@ public final class S2CDashboardDataPacket {
             compInv, bpSlots, chestTot, storageSummary, chests,
             mainBase, personalHome, portals, farms, locs, wRows,
             lastDone, nextPlan, obj, reason, stage, lastStorage, lastTrading, actLog,
-            cmdSt, cmdResp, hist
+            cmdSt, cmdResp, hist,
+            dbgActiveGoal, dbgGoalMeta, dbgPathTarget, dbgPathStats, dbgMemoryState, dbgMemoryDetail, dbgLastDecision,
+            skills
         );
     }
 

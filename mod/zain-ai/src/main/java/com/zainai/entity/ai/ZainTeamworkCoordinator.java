@@ -132,12 +132,18 @@ public final class ZainTeamworkCoordinator {
     }
 
     public static boolean hasMatureCropNear(ServerLevel sl, BlockPos center, int radius) {
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        int cx = center.getX();
+        int cy = center.getY();
+        int cz = center.getZ();
         for (int dx = -radius; dx <= radius; dx += 2) {
-            for (int dy = -2; dy <= 2; dy++) {
-                for (int dz = -radius; dz <= radius; dz += 2) {
-                    BlockPos p = center.offset(dx, dy, dz);
-                    if (!sl.hasChunkAt(p)) continue;
-                    BlockState st = sl.getBlockState(p);
+            for (int dz = -radius; dz <= radius; dz += 2) {
+                int x = cx + dx;
+                int z = cz + dz;
+                if (!sl.hasChunk(x >> 4, z >> 4)) continue;
+                for (int dy = -2; dy <= 2; dy++) {
+                    cursor.set(x, cy + dy, z);
+                    BlockState st = sl.getBlockState(cursor);
                     if (st.getBlock() instanceof CropBlock crop && crop.isMaxAge(st)) return true;
                 }
             }

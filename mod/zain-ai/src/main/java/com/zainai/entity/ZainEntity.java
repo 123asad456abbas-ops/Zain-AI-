@@ -9,8 +9,10 @@ import com.zainai.data.SkillSet;
 import com.zainai.data.SkillType;
 import com.zainai.data.ZainSavedData;
 import com.zainai.entity.ai.ActionCooldownTracker;
+import com.zainai.entity.ai.ZainAnimalAndPetCareGoal;
 import com.zainai.entity.ai.ZainAreaWorkGoal;
 import com.zainai.entity.ai.ZainAutonomousBrainGoal;
+import com.zainai.entity.ai.ZainBaseDefenseGoal;
 import com.zainai.entity.ai.ZainBlockInteractHelper;
 import com.zainai.entity.ai.ZainBuildGoal;
 import com.zainai.entity.ai.ZainCombatGoal;
@@ -216,6 +218,7 @@ public class ZainEntity extends PathfinderMob {
         this.goalSelector.addGoal(2, new com.zainai.entity.ai.ZainVerticalEscapeGoal(this));
         this.goalSelector.addGoal(2, new OpenDoorGoal(this, true));
         this.goalSelector.addGoal(3, new ZainCombatGoal(this));
+        this.goalSelector.addGoal(3, new ZainBaseDefenseGoal(this));
         this.goalSelector.addGoal(4, new ZainAreaWorkGoal(this));
         this.goalSelector.addGoal(4, new ZainBuildGoal(this));
         this.goalSelector.addGoal(5, new ZainMiningGoal(this));
@@ -224,6 +227,7 @@ public class ZainEntity extends PathfinderMob {
         this.goalSelector.addGoal(7, new ZainEnchantGoal(this));
         this.goalSelector.addGoal(8, new ZainFarmGoal(this));
         this.goalSelector.addGoal(8, new ZainFoodGatherGoal(this));
+        this.goalSelector.addGoal(8, new ZainAnimalAndPetCareGoal(this));
         this.goalSelector.addGoal(9, new ZainExploreGoal(this));
         this.goalSelector.addGoal(10, new ZainAutonomousBrainGoal(this));
         this.goalSelector.addGoal(10, new ZainFollowPlayerGoal(this));
@@ -1453,7 +1457,10 @@ public class ZainEntity extends PathfinderMob {
     @Override
     public void tick() {
         super.tick();
-        if (this.level().isClientSide) return;
+        if (this.level().isClientSide) {
+            emitClientMoodParticles();
+            return;
+        }
 
         // Pull persistent settings on first tick after load
         if (this.tickCount == 1 && this.level() instanceof ServerLevel sl) {
@@ -1566,6 +1573,11 @@ public class ZainEntity extends PathfinderMob {
                 && this.blockPosition().distSqr(recData.getLastDeathPos()) <= 25.0) {
                 recData.clearRecoveryPending();
             }
+        }
+
+        // Auto base defense: close open wooden home doors during night, raids, or nearby hostiles
+        if (this.tickCount % 80 == 0 && this.level() instanceof ServerLevel slDoor) {
+            com.zainai.expansion.ZainBaseDefenseManager.closeBaseDoorsIfUnsafe(slDoor, this);
         }
 
         // Emote countdown & MC-style crouch-spam greeting animation
@@ -2295,4 +2307,37 @@ public class ZainEntity extends PathfinderMob {
         if (below.isAir()) return false;
         return !below.getFluidState().isSource() || below.isSolidRender(this.level(), pos.below());
     }
+
+    private void emitClientMoodParticles() {
+        if (!this.isAlive() || this.tickCount % 35 != 0) return;
+        boolean enabled = true;
+        try {
+            enabled = ZainConfig.CLIENT.showMoodParticles.get();
+        } catch (IllegalStateException ignored) {}
+        if (!enabled) return;
+
+        ZainMood mood = getMood();
+        var particle = switch (mood) {
+            case CHEERFUL -> ParticleTypes.HAPPY_VILLAGER;
+            case PROUD -> ParticleTypes.WAX_ON;
+            case PLAYFUL -> ParticleTypes.NOTE;
+            case CURIOUS -> ParticleTypes.ENCHANT;
+            case FOCUSED -> ParticleTypes.ELECTRIC_SPARK;
+            case CAUTIOUS -> ParticleTypes.CRIT;
+            case WORRIED -> ParticleTypes.SPLASH;
+            case TIRED -> ParticleTypes.SMOKE;
+        };
+
+        double ox = (this.random.nextDouble() - 0.5D) * 0.7D;
+        double oy = this.getBbHeight() + 0.25D + this.random.nextDouble() * 0.25D;
+        double oz = (this.random.nextDouble() - 0.5D) * 0.7D;
+        this.level().addParticle(particle, this.getX() + ox, this.getY() + oy, this.getZ() + oz, 0.0D, 0.03D, 0.0D);
+
+        if ((mood == ZainMood.CHEERFUL || mood == ZainMood.PROUD)
+            && this.entityData.get(DATA_FRIENDSHIP) >= 90
+            && this.tickCount % 140 == 0) {
+            this.level().addParticle(ParticleTypes.HEART, this.getX(), this.getY() + this.getBbHeight() + 0.45D, this.getZ(), 0.0D, 0.04D, 0.0D);
+        }
+    }
 }
+

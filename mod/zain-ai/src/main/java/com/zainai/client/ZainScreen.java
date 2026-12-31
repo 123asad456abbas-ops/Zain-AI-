@@ -465,9 +465,31 @@ public class ZainScreen extends Screen {
                 switchTab(Tab.KEY);
             }).bounds(left + 12, top + 162, 138, 18).build());
 
+        boolean moodFx = true;
+        try {
+            moodFx = com.zainai.config.ZainConfig.CLIENT.showMoodParticles.get();
+        } catch (IllegalStateException ignored) {}
+        final boolean currentMoodFx = moodFx;
         addRenderableWidget(Button.builder(
-            Component.literal("Echo Guard: ON"),
-            b -> {}).bounds(left + 154, top + 162, 134, 18).build()).active = false;
+            Component.literal("Mood FX: " + (currentMoodFx ? "ON" : "OFF")),
+            b -> {
+                try {
+                    com.zainai.config.ZainConfig.CLIENT.showMoodParticles.set(!currentMoodFx);
+                    com.zainai.config.ZainConfig.CLIENT.showMoodParticles.save();
+                } catch (IllegalStateException ignored) {}
+                keyFeedback = "Mood particles " + (!currentMoodFx ? "enabled." : "disabled.");
+                switchTab(Tab.KEY);
+            }).bounds(left + 154, top + 162, 134, 18).build());
+
+        addRenderableWidget(Button.builder(
+            Component.translatable("gui.zainai.btn.pick_skin"),
+            b -> ZainCustomSkinManager.pickSkinWithDialog(msg -> keyFeedback = msg))
+            .bounds(left + 12, top + 184, 134, 16).build());
+
+        addRenderableWidget(Button.builder(
+            Component.translatable("gui.zainai.btn.reset_skin"),
+            b -> ZainCustomSkinManager.resetToDefault(msg -> keyFeedback = msg))
+            .bounds(left + 154, top + 184, 134, 16).build());
     }
 
     private void saveKeyFromInput() {
@@ -855,12 +877,13 @@ public class ZainScreen extends Screen {
         int vw = this.font.width(volLabel);
         g.drawString(this.font, volLabel, left + 81 - (vw / 2), top + 145, 0xFFE2E8F0, false);
         if (!keyFeedback.isEmpty()) {
-            g.drawString(this.font, keyFeedback, left + 12, top + 185, 0xFF6EE7B7, false);
+            String fb = keyFeedback.length() > 46 ? keyFeedback.substring(0, 43) + "..." : keyFeedback;
+            g.drawString(this.font, fb, left + 12, top + 206, 0xFF6EE7B7, false);
+        } else {
+            g.drawString(this.font,
+                "Skin: " + ZainCustomSkinManager.getCurrentSkinLabel() + " | Echo Guard: ON",
+                left + 12, top + 206, 0xFF94A3B8, false);
         }
-        g.drawString(this.font, "Key saved locally (config/zainai-secrets.properties).",
-            left + 12, top + 197, 0xFF94A3B8, false);
-        g.drawString(this.font, "Use Hold V (PTT) on speakers to avoid echo.",
-            left + 12, top + 208, 0xFF94A3B8, false);
     }
 
     @Override

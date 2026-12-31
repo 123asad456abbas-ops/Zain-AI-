@@ -654,7 +654,9 @@ public final class ZainBrainCore {
             dimId, plan.getOrigin(), Math.max(1, plan.getSteps().size()), "medium", "build", plan.getName(), true, day
         );
         task.progress = Math.min(task.maxProgress, Math.max(0, plan.getCurrentIndex()));
-        task.status = plan.isApproved() ? TaskState.EXECUTING : TaskState.WAITING;
+        if (task.status != TaskState.PAUSED && task.status != TaskState.CANCELLED && task.status != TaskState.COMPLETED) {
+            task.status = plan.isApproved() ? TaskState.EXECUTING : TaskState.WAITING;
+        }
         data.setDirty();
     }
 

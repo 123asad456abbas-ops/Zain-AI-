@@ -116,6 +116,9 @@ public final class ZainConfig {
         public final ForgeConfigSpec.BooleanValue enableKingdomManagement;
         public final ForgeConfigSpec.BooleanValue enableDailyGoals;
         public final ForgeConfigSpec.BooleanValue autonomyPausedDefault;
+        public final ForgeConfigSpec.BooleanValue enableAnimalAndPetCare;
+        public final ForgeConfigSpec.BooleanValue enableAutoBaseDefense;
+        public final ForgeConfigSpec.BooleanValue enableCreeperRepair;
 
         Common(ForgeConfigSpec.Builder builder) {
             builder.push("gemini");
@@ -414,6 +417,18 @@ public final class ZainConfig {
                 .comment("If true, pauses all autonomous Brain 2.0 activities until resumed by the owner.")
                 .define("autonomyPausedDefault", false);
             builder.pop();
+
+            builder.push("farm_and_defense");
+            enableAnimalAndPetCare = builder
+                .comment("Automatically breed nearby cows/sheep/chickens/pigs, shear sheep, milk cows, and heal owner pets using real backpack items.")
+                .define("enableAnimalAndPetCare", true);
+            enableAutoBaseDefense = builder
+                .comment("Automatically close open wooden base doors at night or during raids, and steer away from swelling creepers.")
+                .define("enableAutoBaseDefense", true);
+            enableCreeperRepair = builder
+                .comment("Snapshot blocks destroyed by nearby creeper blasts and have Zain physically repair them using real backpack blocks.")
+                .define("enableCreeperRepair", true);
+            builder.pop();
         }
     }
 
@@ -426,6 +441,7 @@ public final class ZainConfig {
         public final ForgeConfigSpec.IntValue voiceInputThresholdRms;
         public final ForgeConfigSpec.ConfigValue<String> selectedMicDevice;
         public final ForgeConfigSpec.BooleanValue pushToTalkMode;
+        public final ForgeConfigSpec.BooleanValue showMoodParticles;
 
         Client(ForgeConfigSpec.Builder builder) {
             builder.push("voice");
@@ -456,6 +472,9 @@ public final class ZainConfig {
             showWorkstationTimers = builder
                 .comment("Show compact HUD countdown chip for active furnaces and crafting tables while Zain works away.")
                 .define("showWorkstationTimers", true);
+            showMoodParticles = builder
+                .comment("Show subtle mood-based particles around Zain (sparkles, notes, sweat drops, etc.).")
+                .define("showMoodParticles", true);
             builder.pop();
         }
     }

@@ -50,6 +50,8 @@
   "gui.zainai.btn.analyze": "منصوبہ بنائیں",
   "gui.zainai.btn.approve_build": "اجازت دیں اور بنائیں",
   "gui.zainai.btn.cancel_build": "منسوخ کریں",
+  "gui.zainai.btn.pick_skin": "اسکن: PNG چنیں",
+  "gui.zainai.btn.reset_skin": "ڈیفالٹ اسکن",
   "gui.zainai.status.disconnected": "منقطع",
   "gui.zainai.status.connecting": "جڑ رہا ہے...",
   "gui.zainai.status.live": "لائیو آواز فعال",

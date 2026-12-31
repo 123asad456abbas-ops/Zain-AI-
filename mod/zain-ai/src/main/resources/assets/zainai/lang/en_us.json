@@ -50,6 +50,8 @@
   "gui.zainai.btn.analyze": "Analyze Plan",
   "gui.zainai.btn.approve_build": "Approve & Build",
   "gui.zainai.btn.cancel_build": "Cancel Plan",
+  "gui.zainai.btn.pick_skin": "Skin: Pick .png",
+  "gui.zainai.btn.reset_skin": "Reset Skin",
   "gui.zainai.status.disconnected": "Disconnected",
   "gui.zainai.status.connecting": "Connecting...",
   "gui.zainai.status.live": "Live Voice Active",

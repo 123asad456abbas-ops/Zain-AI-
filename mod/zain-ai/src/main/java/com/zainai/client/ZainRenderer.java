@@ -36,7 +36,7 @@ public class ZainRenderer extends HumanoidMobRenderer<ZainEntity, ZainModel> {
 
     @Override
     public ResourceLocation getTextureLocation(ZainEntity entity) {
-        return TEXTURE;
+        return ZainCustomSkinManager.getActiveTexture(TEXTURE);
     }
 
     @Override

@@ -126,6 +126,7 @@ public final class ZainLifecycleEvents {
         com.zainai.entity.ai.ZainTabListManager.resetSessionState();
         com.zainai.brain.ZainCognitiveEngine.resetSessionState();
         com.zainai.brain.ZainUnifiedBrainEngine.resetSessionState();
+        com.zainai.expansion.ZainBaseDefenseManager.resetSessionState();
     }
 
     @SubscribeEvent
