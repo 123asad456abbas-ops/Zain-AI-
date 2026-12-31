@@ -36,7 +36,14 @@ public class ZainSurviveGoal extends Goal {
         if (eatCooldown > 0) eatCooldown--;
         if (zain.isOnFire() || zain.isInLava()) return true;
         if (zain.isInWater() && zain.getAirSupply() < 80) return true;
-        boolean needsFood = (zain.getFoodLevel() <= 14 || zain.getHealth() < zain.getMaxHealth() * 0.72f)
+        boolean needsPotion = zain.getHealth() < zain.getMaxHealth() * 0.48f
+            && eatCooldown == 0
+            && ZainInventoryManager.findHealingPotionSlot(zain.getBackpack()) >= 0;
+        if (needsPotion) return true;
+        int foodLevel = zain.getFoodLevel();
+        boolean needsFood = (foodLevel <= 14
+                || (zain.getHealth() < zain.getMaxHealth() * 0.72f && foodLevel <= 18)
+                || (zain.getHealth() < 8.0f && foodLevel < 20))
             && eatCooldown == 0
             && ZainInventoryManager.findFoodSlot(zain.getBackpack(), zain.getHealth() < 8.0f) >= 0;
         if (needsFood) return true;

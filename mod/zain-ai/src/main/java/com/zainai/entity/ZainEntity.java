@@ -1484,6 +1484,9 @@ public class ZainEntity extends PathfinderMob {
             if (getFoodLevel() > 2 && heavyWork) {
                 setFoodLevel(getFoodLevel() - 1);
             }
+            if (getFoodLevel() >= 16 && getHealth() < getMaxHealth()) {
+                this.heal(2.0f);
+            }
             if (this.level() instanceof ServerLevel slEnergy) {
                 ZainSavedData eData = ZainSavedData.get(slEnergy);
                 if (heavyWork) {

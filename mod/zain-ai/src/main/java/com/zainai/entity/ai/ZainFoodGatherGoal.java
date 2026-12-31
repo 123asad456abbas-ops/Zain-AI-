@@ -168,6 +168,8 @@ public class ZainFoodGatherGoal extends Goal {
                     failData.recordGoalFailure("gather_food");
                     com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
                         zain.getUUID(), failData, "food:gather", false, "no crops or food animals nearby", sl.getGameTime());
+                    com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(
+                        zain.getUUID(), "food", sl.getGameTime(), "no nearby food");
                     return;
                 }
             }

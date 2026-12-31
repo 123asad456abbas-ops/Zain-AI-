@@ -932,18 +932,47 @@ public final class ZainUnifiedBrainEngine {
         setStage(ctx, PipelineStage.GOAL_EVALUATION);
         if (zain.isOnFire() || zain.isInLava() || (zain.isInWater() && zain.getAirSupply() < 80)) {
             ZainInventoryManager.equipEmergencyTotemOffhand(zain);
-            interruptActiveTask(ctx, zain, "emergency hazard detected", gameTime, false);
+            if (!isActiveGoalKey(ctx, "survive:hazard")) {
+                interruptActiveTask(ctx, zain, "emergency hazard detected", gameTime, false);
+            }
             setActiveExternalTask(ctx, entityId, srvKey, dimId, "survive:hazard", "Immediate hazard escape",
                 TaskSource.EMERGENCY_SURVIVAL, PRIO_EMERGENCY_SURVIVAL, "survive", gameTime, 200);
             return finish(ctx, PipelineStage.GOAL_EVALUATION, "emergency hazard", false);
         }
         if (zain.getHealth() < zain.getMaxHealth() * 0.35f) {
             ZainInventoryManager.equipEmergencyTotemOffhand(zain);
-            interruptActiveTask(ctx, zain, "low HP recovery", gameTime, false);
-            setActiveExternalTask(ctx, entityId, srvKey, dimId, "survive:low_hp", "Recover health",
-                TaskSource.EMERGENCY_SURVIVAL, PRIO_EMERGENCY_SURVIVAL, "survive", gameTime, 240);
-            data.setActiveGoal("survive", "recover_health");
-            return finish(ctx, PipelineStage.GOAL_EVALUATION, "low health recovery", false);
+            boolean hasPotion = ZainInventoryManager.findHealingPotionSlot(zain.getBackpack()) >= 0;
+            boolean hasFood = zain.getFoodLevel() < 20
+                && ZainInventoryManager.findFoodSlot(zain.getBackpack(), true) >= 0;
+            boolean needsShelter = (!sl.isDay() || sl.isThundering()) && !hasOverheadCover(sl, zain.blockPosition());
+            if (hasPotion || hasFood || needsShelter) {
+                if (!isActiveGoalKey(ctx, "survive:low_hp")) {
+                    interruptActiveTask(ctx, zain, "low HP recovery", gameTime, false);
+                }
+                setActiveExternalTask(ctx, entityId, srvKey, dimId, "survive:low_hp", "Recover health",
+                    TaskSource.EMERGENCY_SURVIVAL, PRIO_EMERGENCY_SURVIVAL, "survive", gameTime, 200);
+                data.setActiveGoal("survive", "recover_health");
+                return finish(ctx, PipelineStage.GOAL_EVALUATION, "low health recovery", false);
+            }
+            // No food, no healing potion, and no urgent shelter needed:
+            // Do NOT freeze Zain with navigation.stop() or a blocking P100 "survive" lease!
+            if (isActiveGoalKey(ctx, "survive:low_hp")) {
+                synchronized (ctx) {
+                    ctx.activeTask = ctx.activeTask.withState(
+                        TaskState.CANCELLED, "no food/potion — switching to forage/work", "", gameTime, false);
+                    if (ctx.activeAuth != null && "survive".equals(ctx.activeAuth.executionOwner())) {
+                        ctx.activeAuth = null;
+                    }
+                }
+                ZainCognitiveEngine.releaseActionLease(entityId, "survive", gameTime, "no food/potion available");
+            }
+            if (ZainResourcePlanner.countAllFood(zain.getBackpack()) == 0
+                && !ZainCognitiveEngine.isCoolingDown(data, "food:gather", gameTime)) {
+                authorizeExecution(entityId, "food", 62, "food:gather", "food", "gather edible food", gameTime, 400);
+                data.setActiveGoal("gather_food", "low_hp_no_food");
+                zain.setCurrentTask("Low HP — finding food to heal");
+                return finish(ctx, PipelineStage.GOAL_EVALUATION, "low HP seeking food", true);
+            }
         }
         if (zain.getTarget() != null && zain.getTarget().isAlive()) {
             return finish(ctx, PipelineStage.GOAL_EVALUATION, "live combat target", false);
@@ -1134,7 +1163,7 @@ public final class ZainUnifiedBrainEngine {
                     PRIO_ROUTINE_EXPLORE, "", "explore", "discover new biome/cave/structure/ore",
                     "recordDiscovery()", "idle exploration", gameTime, 600
                 );
-                authorizeAndActivate(ctx, exploreTask, "autonomous", 40, gameTime, 600);
+                authorizeAndActivate(ctx, exploreTask, "explore", 40, gameTime, 600);
                 ZainCognitiveEngine.CandidateGoal synthetic = new ZainCognitiveEngine.CandidateGoal(
                     "explore:scout", "Scout resources & caves", ZainCognitiveEngine.ActionKind.EXPLORE, "scout", 1,
                     0, 0, 0, 0, 0, 40.0D, true, false, "idle exploration", ""
@@ -1178,13 +1207,19 @@ public final class ZainUnifiedBrainEngine {
         ctx.activeTask = authTask;
         ctx.activeAuth = new TaskAuthorization(
             token, authTask.seqId(), task.ownerEntityId(), task.dimensionId(),
-            execOwner, Math.max(task.priority(), leasePriority), nowTick, timeoutTicks,
+            execOwner, leasePriority, nowTick, timeoutTicks,
             task.goalKey(), task.expectedOutcome()
         );
         ZainCognitiveEngine.requestActionLease(
             task.ownerEntityId(), execOwner, leasePriority,
             task.goalKey(), task.targetParam(), task.expectedOutcome(), nowTick, timeoutTicks
         );
+    }
+
+    private static boolean isActiveGoalKey(BrainContext ctx, String goalKey) {
+        synchronized (ctx) {
+            return ctx.activeTask != null && !ctx.activeTask.isTerminal() && goalKey.equals(ctx.activeTask.goalKey());
+        }
     }
 
     // ---- Fuzzy Logic Survival Goal Sorting & Anti-Jitter Arbitration ----
@@ -1395,6 +1430,10 @@ public final class ZainUnifiedBrainEngine {
         synchronized (ctx) {
             if (ctx.activeTask != null && !ctx.activeTask.isTerminal() && ctx.activeTask.goalKey().equals(goalKey)) {
                 ctx.activeTask = ctx.activeTask.withState(TaskState.ACTIVE, label, null, gameTime, false);
+                ctx.activeAuth = new TaskAuthorization(
+                    ctx.activeTask.authToken(), ctx.activeTask.seqId(), entityId, dimId,
+                    execOwner, prio, gameTime, timeoutTicks, goalKey, label
+                );
                 return;
             }
             if (ctx.activeTask != null && !ctx.activeTask.isTerminal() && prio > ctx.activeTask.priority()) {
@@ -1407,6 +1446,10 @@ public final class ZainUnifiedBrainEngine {
             );
             long token = AUTH_TOKEN_SEQ.getAndIncrement();
             ctx.activeTask = ext.withAuth(execOwner, token, gameTime, timeoutTicks).withState(TaskState.ACTIVE, label, "", gameTime, false);
+            ctx.activeAuth = new TaskAuthorization(
+                token, ctx.activeTask.seqId(), entityId, dimId,
+                execOwner, prio, gameTime, timeoutTicks, goalKey, label
+            );
         }
     }
 
@@ -1617,15 +1660,20 @@ public final class ZainUnifiedBrainEngine {
                 }
             }
             case GATHER_FOOD -> {
-                authorizeExecution(entityId, "autonomous", 45, goal.goalKey(), "food", "gather edible food", gameTime, 500);
+                boolean urgentFood = ZainResourcePlanner.countAllFood(zain.getBackpack()) == 0
+                    && (zain.getFoodLevel() <= 14 || zain.getHealth() < zain.getMaxHealth() * 0.65f);
+                authorizeExecution(entityId, "food", urgentFood ? 62 : 46, goal.goalKey(), "food", "gather edible food", gameTime, 500);
                 ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
                 data.setActiveGoal("gather_food", goal.reason());
+                if (zain.getZainState() != ZainState.FOLLOW && zain.getZainState() != ZainState.EXPLORE) {
+                    zain.setZainState(ZainState.FOLLOW);
+                }
                 zain.setCurrentTask("Cognitive: " + goal.label());
                 started = true;
             }
             case FARM -> {
                 if (ZainTeamworkCoordinator.hasMatureCropNear(sl, zain.blockPosition(), 12)) {
-                    authorizeExecution(entityId, "autonomous", 45, goal.goalKey(), "crops", "harvest food", gameTime, 450);
+                    authorizeExecution(entityId, "farm", 48, goal.goalKey(), "crops", "harvest food", gameTime, 450);
                     ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
                     data.setActiveGoal("farm", goal.reason());
                     zain.setAutonomousTaskActive(true);
@@ -1661,7 +1709,7 @@ public final class ZainUnifiedBrainEngine {
             }
             case EXPLORE -> {
                 if (zain.getZainState() == ZainState.EXPLORE && zain.isAutonomousTaskActive()) return true;
-                authorizeExecution(entityId, "autonomous", 40, goal.goalKey(), "scout", "discover new biome/cave/structure/ore", gameTime, 600);
+                authorizeExecution(entityId, "explore", 40, goal.goalKey(), "scout", "discover new biome/cave/structure/ore", gameTime, 600);
                 ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
                 data.setActiveGoal("explore", goal.reason());
                 zain.setAutonomousTaskActive(true);
@@ -1674,7 +1722,7 @@ public final class ZainUnifiedBrainEngine {
                 BlockPos existing = data.getActiveBuildPlan() != null && !data.getActiveBuildPlan().isComplete()
                     ? data.getActiveBuildPlan().getOrigin() : null;
                 if (existing != null && data.getActiveBuildPlan().isApproved()) {
-                    authorizeExecution(entityId, "autonomous", 55, goal.goalKey(), existing.toShortString(), "complete shelter", gameTime, 1200);
+                    authorizeExecution(entityId, "build", 68, goal.goalKey(), existing.toShortString(), "complete shelter", gameTime, 1200);
                     ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
                     zain.setAutonomousTaskActive(true);
                     zain.setZainState(ZainState.BUILD);
@@ -1698,6 +1746,7 @@ public final class ZainUnifiedBrainEngine {
         }
         if (started) {
             String leaseOwner = leaseOwnerFor(goal.kind(), goal.targetParam());
+            int leasePrio = leasePriorityFor(goal.kind(), goal.targetParam(), zain, prio);
             synchronized (ctx) {
                 UnifiedTask task = newTask(
                     entityId, srvKey, dimId, goal.goalKey(), goal.label(),
@@ -1705,17 +1754,39 @@ public final class ZainUnifiedBrainEngine {
                     prio, goal.prerequisiteHint(), leaseOwner, goal.label(),
                     "verify:" + goal.goalKey(), goal.reason(), gameTime, DEFAULT_TIMEOUT_TICKS
                 );
-                authorizeAndActivate(ctx, task, leaseOwner, prio, gameTime, DEFAULT_TIMEOUT_TICKS);
+                authorizeAndActivate(ctx, task, leaseOwner, leasePrio, gameTime, DEFAULT_TIMEOUT_TICKS);
             }
         }
         return started;
     }
 
     private static String leaseOwnerFor(ZainCognitiveEngine.ActionKind kind, String targetParam) {
-        if (kind == ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL) return "survive";
-        if (kind == ZainCognitiveEngine.ActionKind.ASSIST_OWNER) return "combat";
-        if (kind == ZainCognitiveEngine.ActionKind.CRAFT && "smelt".equalsIgnoreCase(targetParam)) return "smelt";
-        return "autonomous";
+        return switch (kind) {
+            case EMERGENCY_SURVIVAL -> "survive";
+            case ASSIST_OWNER -> "combat";
+            case CRAFT -> "smelt".equalsIgnoreCase(targetParam) ? "smelt" : "craft";
+            case MINE -> "mine";
+            case FARM -> "farm";
+            case EXPLORE -> "explore";
+            case GATHER_FOOD -> "food";
+            case BUILD_SHELTER -> "build";
+            default -> "autonomous";
+        };
+    }
+
+    private static int leasePriorityFor(ZainCognitiveEngine.ActionKind kind, String targetParam, ZainEntity zain, int fallbackPrio) {
+        return switch (kind) {
+            case EMERGENCY_SURVIVAL -> 100;
+            case ASSIST_OWNER -> 75;
+            case BUILD_SHELTER -> 68;
+            case GATHER_FOOD -> (zain != null && ZainResourcePlanner.countAllFood(zain.getBackpack()) == 0
+                && (zain.getFoodLevel() <= 14 || zain.getHealth() < zain.getMaxHealth() * 0.65f)) ? 62 : 46;
+            case CRAFT -> "smelt".equalsIgnoreCase(targetParam) ? 52 : 58;
+            case MINE -> 50;
+            case FARM -> 48;
+            case EXPLORE -> 40;
+            default -> fallbackPrio;
+        };
     }
 
     private static boolean executeQueuedTask(
@@ -1766,7 +1837,7 @@ public final class ZainUnifiedBrainEngine {
                 started = true;
             }
             case FARM -> {
-                authorizeExecution(entityId, "autonomous", 45, step.goalKey(), "crops", "harvest & replant crops", gameTime, 450);
+                authorizeExecution(entityId, "farm", 48, step.goalKey(), "crops", "harvest & replant crops", gameTime, 450);
                 ZainCognitiveEngine.beginTaskVerification(zain, sl, data, syntheticGoal(step, 50.0D));
                 zain.setAutonomousTaskActive(true);
                 zain.setZainState(ZainState.FARM);
@@ -1786,7 +1857,7 @@ public final class ZainUnifiedBrainEngine {
                 shelter.setDimensionId(sl.dimension().location().toString());
                 shelter.setApproved(true);
                 data.setActiveBuildPlan(shelter);
-                authorizeExecution(entityId, "autonomous", 55, "build:night_shelter", origin.toShortString(), "complete night shelter", gameTime, 1200);
+                authorizeExecution(entityId, "build", 68, "build:night_shelter", origin.toShortString(), "complete night shelter", gameTime, 1200);
                 ZainCognitiveEngine.beginTaskVerification(zain, sl, data, syntheticGoal(step, 70.0D));
                 zain.setAutonomousTaskActive(true);
                 zain.setZainState(ZainState.BUILD);
@@ -1795,7 +1866,7 @@ public final class ZainUnifiedBrainEngine {
                 started = true;
             }
             case EXPLORE -> {
-                authorizeExecution(entityId, "autonomous", 40, step.goalKey(), "scout",
+                authorizeExecution(entityId, "explore", 40, step.goalKey(), "scout",
                     "discover new biome/cave/structure/ore", gameTime, 600);
                 ZainCognitiveEngine.beginTaskVerification(zain, sl, data, syntheticGoal(step, 42.0D));
                 zain.setAutonomousTaskActive(true);
@@ -1811,10 +1882,10 @@ public final class ZainUnifiedBrainEngine {
             }
         }
         if (started) {
-            String leaseOwner = (step.actionKind() == ZainCognitiveEngine.ActionKind.CRAFT
-                && "smelt".equalsIgnoreCase(step.targetParam())) ? "smelt" : "autonomous";
+            String leaseOwner = leaseOwnerFor(step.actionKind(), step.targetParam());
+            int leasePrio = leasePriorityFor(step.actionKind(), step.targetParam(), zain, step.priority());
             synchronized (ctx) {
-                authorizeAndActivate(ctx, step, leaseOwner, step.priority(), gameTime, step.timeoutTicks());
+                authorizeAndActivate(ctx, step, leaseOwner, leasePrio, gameTime, step.timeoutTicks());
             }
         }
         return started;
@@ -2035,12 +2106,16 @@ public final class ZainUnifiedBrainEngine {
         }
 
         if (food < minFood && !ZainCognitiveEngine.isCoolingDown(data, "food:gather", gameTime)) {
-            authorizeExecution(entityId, "autonomous", 45, "food:gather", "food", "gather edible food", gameTime, 500);
+            boolean urgentFood = food == 0 && (zain.getFoodLevel() <= 14 || zain.getHealth() < zain.getMaxHealth() * 0.65f);
+            authorizeExecution(entityId, "food", urgentFood ? 62 : 46, "food:gather", "food", "gather edible food", gameTime, 500);
             ZainCognitiveEngine.beginTaskVerification(zain, sl, data, new ZainCognitiveEngine.CandidateGoal(
                 "food:gather", "Gather food", ZainCognitiveEngine.ActionKind.GATHER_FOOD, "food", Math.max(4, minFood - food),
                 0, 0, 0, 0, 0, 60.0D, true, false, food + "/" + minFood, ""
             ));
             data.setActiveGoal("gather_food", food + "/" + minFood);
+            if (zain.getZainState() != ZainState.FOLLOW && zain.getZainState() != ZainState.EXPLORE) {
+                zain.setZainState(ZainState.FOLLOW);
+            }
             zain.setCurrentTask("Autonomous: gathering food (" + food + "/" + minFood + ")");
             return true;
         }
@@ -2050,7 +2125,7 @@ public final class ZainUnifiedBrainEngine {
             && (ZainTeamworkCoordinator.hasMatureCropNear(sl, zain.blockPosition(), 12)
                 || (home != null && sl.hasChunkAt(home) && zain.blockPosition().distSqr(home) <= 18.0 * 18.0
                     && ZainTeamworkCoordinator.hasMatureCropNear(sl, home, 10)))) {
-            authorizeExecution(entityId, "autonomous", 45, "farm:crops", "crops", "harvest food", gameTime, 450);
+            authorizeExecution(entityId, "farm", 48, "farm:crops", "crops", "harvest food", gameTime, 450);
             ZainCognitiveEngine.beginTaskVerification(zain, sl, data, new ZainCognitiveEngine.CandidateGoal(
                 "farm:crops", "Harvest ripe crops", ZainCognitiveEngine.ActionKind.FARM, "crops", 4,
                 0, 0, 0, 0, 0, 52.0D, true, false, routine.reason(), ""
@@ -2153,8 +2228,8 @@ public final class ZainUnifiedBrainEngine {
         UUID entityId = zain.getUUID();
         long nowTick = sl.getGameTime();
         int startItems = ZainCognitiveEngine.countSpecificTarget(zain, ZainCognitiveEngine.ActionKind.CRAFT, item);
-        String execOwner = "smelt".equalsIgnoreCase(item) ? "smelt" : "autonomous";
-        int execPrio = "smelt".equalsIgnoreCase(item) ? 55 : 45;
+        String execOwner = "smelt".equalsIgnoreCase(item) ? "smelt" : "craft";
+        int execPrio = "smelt".equalsIgnoreCase(item) ? 52 : 58;
         authorizeExecution(entityId, execOwner, execPrio, goalKey, item, "crafted " + item, nowTick, 400);
         ZainCognitiveEngine.CandidateGoal synthetic = new ZainCognitiveEngine.CandidateGoal(
             goalKey, taskLabel, ZainCognitiveEngine.ActionKind.CRAFT, item, 1,
@@ -2176,7 +2251,7 @@ public final class ZainUnifiedBrainEngine {
     private static void dispatchMine(ZainEntity zain, ZainSavedData data, ServerLevel sl, String target, int count, String goalKey, String taskLabel, long gameTime) {
         UUID entityId = zain.getUUID();
         int startItems = ZainCognitiveEngine.countSpecificTarget(zain, ZainCognitiveEngine.ActionKind.MINE, target);
-        authorizeExecution(entityId, "autonomous", 45, goalKey, target, "mined " + target + " x" + count, gameTime, 600);
+        authorizeExecution(entityId, "mine", 50, goalKey, target, "mined " + target + " x" + count, gameTime, 600);
         ZainCognitiveEngine.CandidateGoal synthetic = new ZainCognitiveEngine.CandidateGoal(
             goalKey, taskLabel, ZainCognitiveEngine.ActionKind.MINE, target, count,
             0, 0, 0, 0, 0, 50.0D, true, false, taskLabel, ""
@@ -2196,7 +2271,7 @@ public final class ZainUnifiedBrainEngine {
         BlockPos remembered = data.findNearestResourceSpot(target, zain.blockPosition(), 96.0);
         if (remembered != null && !data.isUnproductiveSpot(target, remembered, gameTime, 10.0)
             && zain.blockPosition().distSqr(remembered) > 12.0 * 12.0
-            && isNavigationAuthorized(entityId, "autonomous", 45, gameTime)) {
+            && isNavigationAuthorized(entityId, "mine", 50, gameTime)) {
             navigateWithCachedHeuristic(context(entityId), zain, sl, remembered, 1.15D, gameTime);
         }
         zain.syncSnapshotToOwner();
