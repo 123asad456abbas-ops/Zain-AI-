@@ -21,7 +21,6 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CropBlock;
 import net.minecraft.world.level.block.SweetBerryBushBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.AABB;
 
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -43,6 +42,7 @@ public class ZainFoodGatherGoal extends Goal {
     private int attackCooldown = 0;
     private int pickupWaitTicks = 0;
     private int travelTicks = 0;
+    private int startFoodCount = -1;
 
     public ZainFoodGatherGoal(ZainEntity zain) {
         this.zain = zain;
@@ -64,6 +64,11 @@ public class ZainFoodGatherGoal extends Goal {
         boolean needsProactiveFood = foodCount < minFood
             && (zain.getZainState() == ZainState.FOLLOW || zain.getZainState() == ZainState.EXPLORE);
         if (!needsEmergencyFood && !needsProactiveFood) return false;
+        int leasePrio = needsEmergencyFood ? 62 : 46;
+        if (zain.level() instanceof ServerLevel sl
+            && !com.zainai.brain.ZainUnifiedBrainEngine.isAuthorizedFor(zain.getUUID(), "food", leasePrio, sl.getGameTime())) {
+            return false;
+        }
         if (scanCooldown > 0) {
             scanCooldown--;
             return false;
@@ -85,7 +90,29 @@ public class ZainFoodGatherGoal extends Goal {
     }
 
     @Override
+    public void start() {
+        startFoodCount = ZainResourcePlanner.countAllFood(zain.getBackpack());
+        if (zain.level() instanceof ServerLevel sl) {
+            boolean emergency = startFoodCount == 0
+                && (zain.getFoodLevel() <= 14 || zain.getHealth() < zain.getMaxHealth() * 0.65F);
+            int leasePrio = emergency ? 62 : 46;
+            com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+                zain.getUUID(), "food", leasePrio, "food:gather", "food", "gather edible food", sl.getGameTime(), 500);
+        }
+    }
+
+    @Override
     public void stop() {
+        if (zain.level() instanceof ServerLevel sl) {
+            int nowFood = ZainResourcePlanner.countAllFood(zain.getBackpack());
+            if (startFoodCount >= 0 && nowFood > startFoodCount) {
+                com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
+                    zain.getUUID(), com.zainai.data.ZainSavedData.get(sl), "food:gather", true,
+                    "+" + (nowFood - startFoodCount) + " food", sl.getGameTime());
+            }
+            com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "food", sl.getGameTime(), "food gathering stopped");
+        }
+        startFoodCount = -1;
         huntTarget = null;
         cropTarget = null;
         dropPickupPos = null;
@@ -102,11 +129,7 @@ public class ZainFoodGatherGoal extends Goal {
         if (dropPickupPos != null) {
             if (pickupWaitTicks-- > 0) {
                 long nowTick = sl.getGameTime();
-                List<ItemEntity> drops = sl.getEntitiesOfClass(
-                    ItemEntity.class,
-                    new AABB(dropPickupPos).inflate(4.5),
-                    it -> it.isAlive() && it.getPersistentData().getLong("ZainDroppedUntilTick") <= nowTick
-                );
+                List<ItemEntity> drops = ZainInventoryManager.findPickupableDrops(sl, dropPickupPos, 4.5, nowTick);
                 if (!drops.isEmpty()) {
                     ItemEntity nearest = drops.get(0);
                     zain.getNavigation().moveTo(nearest, 1.28D);
@@ -141,7 +164,10 @@ public class ZainFoodGatherGoal extends Goal {
                         );
                     }
                 } else {
-                    com.zainai.data.ZainSavedData.get(sl).recordGoalFailure("gather_food");
+                    com.zainai.data.ZainSavedData failData = com.zainai.data.ZainSavedData.get(sl);
+                    failData.recordGoalFailure("gather_food");
+                    com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
+                        zain.getUUID(), failData, "food:gather", false, "no crops or food animals nearby", sl.getGameTime());
                     return;
                 }
             }

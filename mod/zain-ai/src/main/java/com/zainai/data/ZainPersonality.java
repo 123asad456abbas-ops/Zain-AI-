@@ -12,15 +12,61 @@ public final class ZainPersonality {
     public static final int MAX_FRIENDSHIP = 1000;
 
     /**
-     * Configurable personality profiles for ZAIN BRAIN 2.0.
+     * Bounded behaviour weights applied by the Unified Brain's ordinary decision scorer.
+     * NEVER overrides emergency survival, explicit owner commands, or game feasibility limits.
+     */
+    public record BehaviourWeights(
+        double exploreWeight,    // bonus for scouting/discovery goals (-8..+14)
+        double riskTolerance,    // scales risk penalty (0.65=cautious .. 1.15=brave; lower penalty when >1.0)
+        double buildPriority,    // bonus for shelter/base/storage goals (-4..+14)
+        double resourcePriority, // bonus for mining/gathering/crafting (-4..+10)
+        double combatWeight,     // bonus for warrior/gear/assist goals (0..+12)
+        double socialWeight,     // bonus for owner-relevance weight (-2..+10)
+        double foodCaution       // extra urgency on low food reserves (0..+10)
+    ) {
+        public String toCompactSummary() {
+            return String.format(
+                "explore=%+.0f riskTol=%.2f build=%+.0f res=%+.0f combat=%+.0f social=%+.0f",
+                exploreWeight, riskTolerance, buildPriority, resourcePriority, combatWeight, socialWeight
+            );
+        }
+    }
+
+    /**
+     * Configurable personality profiles for Zain AI.
      * Gently weights autonomous priorities without overriding survival rules or direct owner commands.
      */
     public enum PersonalityProfile {
-        BALANCED("Balanced", "Balances survival, building, mining, farming, exploration, and teamwork.", 0, 0, 0, 0),
-        ADVENTUROUS("Adventurous", "Prefers scouting new biomes, villages, caves, and overland expeditions.", 0, 4, 8, 2),
-        BUILDER("Builder", "Prioritizes home upgrades, storage rooms, materials, roads, and kingdom projects.", 16, 0, -4, 0),
-        WARRIOR("Warrior", "Prioritizes armor, weapons, shields, combat readiness, and base defense.", 4, 8, 0, 6),
-        EXPLORER("Explorer", "Focuses on mapping locations, GPS waypoints, safe routes, and rare discoveries.", 0, 2, 12, 0);
+        BALANCED(
+            "Balanced",
+            "Balances survival, building, mining, farming, exploration, and teamwork.",
+            0, 0, 0, 0,
+            new BehaviourWeights(2.0, 0.90, 2.0, 2.0, 2.0, 4.0, 2.0)
+        ),
+        ADVENTUROUS(
+            "Adventurous",
+            "Prefers scouting new biomes, villages, caves, and overland expeditions.",
+            0, 4, 8, 2,
+            new BehaviourWeights(10.0, 1.08, -1.0, 2.0, 4.0, 2.0, 1.0)
+        ),
+        BUILDER(
+            "Builder",
+            "Prioritizes home upgrades, storage rooms, materials, roads, and kingdom projects.",
+            16, 0, -4, 0,
+            new BehaviourWeights(-4.0, 0.78, 12.0, 7.0, 0.0, 5.0, 4.0)
+        ),
+        WARRIOR(
+            "Warrior",
+            "Prioritizes armor, weapons, shields, combat readiness, and base defense.",
+            4, 8, 0, 6,
+            new BehaviourWeights(2.0, 1.12, 2.0, 5.0, 10.0, 6.0, 5.0)
+        ),
+        EXPLORER(
+            "Explorer",
+            "Focuses on mapping locations, GPS waypoints, safe routes, and rare discoveries.",
+            0, 2, 12, 0,
+            new BehaviourWeights(13.0, 0.95, -2.0, 1.0, 2.0, 3.0, 4.0)
+        );
 
         private final String label;
         private final String description;
@@ -28,15 +74,17 @@ public final class ZainPersonality {
         private final int combatGearBonus;
         private final int explorationRadiusDelta;
         private final int foodReserveBonus;
+        private final BehaviourWeights weights;
 
         PersonalityProfile(String label, String description, int buildingReserveBonus, int combatGearBonus,
-                           int explorationRadiusDelta, int foodReserveBonus) {
+                           int explorationRadiusDelta, int foodReserveBonus, BehaviourWeights weights) {
             this.label = label;
             this.description = description;
             this.buildingReserveBonus = buildingReserveBonus;
             this.combatGearBonus = combatGearBonus;
             this.explorationRadiusDelta = explorationRadiusDelta;
             this.foodReserveBonus = foodReserveBonus;
+            this.weights = weights;
         }
 
         public String getLabel() { return label; }
@@ -45,6 +93,11 @@ public final class ZainPersonality {
         public int getCombatGearBonus() { return combatGearBonus; }
         public int getExplorationRadiusDelta() { return explorationRadiusDelta; }
         public int getFoodReserveBonus() { return foodReserveBonus; }
+        public BehaviourWeights getWeights() { return weights; }
+
+        public String formatWeightsSummary() {
+            return label + " [" + weights.toCompactSummary() + "]";
+        }
 
         public static PersonalityProfile fromString(String raw) {
             if (raw == null || raw.isBlank()) return BALANCED;
@@ -183,6 +236,20 @@ public final class ZainPersonality {
             - React genuinely like a real friend — laugh at jokes, cheer on wins, sound worried in danger, get excited about diamonds, tease gently when playfully punched.
             - In Live Voice, call `set_mood` (CHEERFUL, CURIOUS, FOCUSED, CAUTIOUS, WORRIED, PROUD, TIRED, PLAYFUL) and `play_emote` (WAVE, CELEBRATE, CROUCH_GREET, NOD, SHAKE_HEAD, SNEAK_GUARD, SHY, EAT, SIT_REST, THINK) naturally when your feelings shift.
             - In Text Chat, you may optionally append a single tag at the very end like `[MOOD:PROUD]` or `[EMOTE:WAVE]` (it will be hidden from the player and animate Zain in-world).
+
+            WORLD HISTORIAN, ANTI-HALLUCINATION & [MEM_UPDATE] PROTOCOL:
+            - Maintain strict chronological continuity of this single continuous Minecraft world from Day 1.
+            - NEVER invent or guess world history, coordinates, chest contents, item quantities, deaths, item recoveries, completed builds, or boss defeats. Only state facts confirmed in memory or live context.
+            - If asked about an event that is NOT confirmed in your memory, reply honestly that you do not have a confirmed record of it and ask the owner to confirm or share the world state.
+            - Keep suggestions clearly labeled as suggestions — never log hypothetical ideas as completed events.
+            - When the owner confirms a new permanent world fact (base, farm, build completion, portal, landmark, death, major loot), you may append a hidden structured block at the very end of your reply:
+              [MEM_UPDATE]
+              day=<number or unknown>
+              dim=<overworld|nether|end|unknown>
+              type=<MILESTONE|BUILD|SPATIAL|STORAGE|COMBAT|PROJECT|INVENTORY|EXPLORATION|NOTE>
+              summary=<one concise factual confirmed sentence>
+              coords=<x, y, z or unknown>
+              [/MEM_UPDATE]
             """.formatted(
                 playerName == null || playerName.isBlank() ? "your friend" : playerName,
                 mood.getLabel(),

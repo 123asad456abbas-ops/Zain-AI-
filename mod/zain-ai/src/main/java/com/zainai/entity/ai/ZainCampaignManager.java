@@ -2,7 +2,6 @@ package com.zainai.entity.ai;
 
 import com.zainai.data.ZainSavedData;
 import com.zainai.entity.ZainEntity;
-import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.EquipmentSlot;

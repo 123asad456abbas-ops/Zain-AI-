@@ -6,12 +6,9 @@ import com.zainai.entity.ZainState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.vehicle.Boat;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.level.block.Blocks;
 
 import java.util.EnumSet;
 
@@ -39,15 +36,30 @@ public class ZainFollowPlayerGoal extends Goal {
         this.setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK));
     }
 
+    private boolean shouldYieldToLease(ServerLevel sl, ZainState state) {
+        if (state == ZainState.RETURN_TO_PLAYER) return false;
+        long nowTick = sl.getGameTime();
+        if (zain.isOwnerCommandActive(nowTick)) return false;
+        com.zainai.brain.ZainUnifiedBrainEngine.TaskAuthorization cur =
+            com.zainai.brain.ZainUnifiedBrainEngine.getActiveAuthorization(zain.getUUID(), nowTick);
+        if (cur == null) return false;
+        if ("autonomous".equals(cur.executionOwner()) && cur.taskKey() != null && cur.taskKey().startsWith("assist:")) {
+            return false;
+        }
+        return !com.zainai.brain.ZainUnifiedBrainEngine.isNavigationAuthorized(zain.getUUID(), "follow", 30, nowTick);
+    }
+
     @Override
     public boolean canUse() {
         ZainState state = zain.getZainState();
         if (state != ZainState.FOLLOW && state != ZainState.RETURN_TO_PLAYER) return false;
-        if (state == ZainState.FOLLOW
-            && zain.getBehaviourMode() == com.zainai.entity.ZainBehaviourMode.INDEPENDENT
-            && zain.level() instanceof ServerLevel sl
-            && !zain.isOwnerCommandActive(sl.getGameTime())) {
-            return false;
+        if (zain.level() instanceof ServerLevel sl) {
+            if (state == ZainState.FOLLOW
+                && zain.getBehaviourMode() == com.zainai.entity.ZainBehaviourMode.INDEPENDENT
+                && !zain.isOwnerCommandActive(sl.getGameTime())) {
+                return false;
+            }
+            if (shouldYieldToLease(sl, state)) return false;
         }
         this.owner = zain.getOwnerPlayer();
         if (owner == null || owner.isSpectator() || !owner.isAlive()) return false;
@@ -61,11 +73,13 @@ public class ZainFollowPlayerGoal extends Goal {
         if (owner == null || !owner.isAlive()) return false;
         ZainState state = zain.getZainState();
         if (state != ZainState.FOLLOW && state != ZainState.RETURN_TO_PLAYER) return false;
-        if (state == ZainState.FOLLOW
-            && zain.getBehaviourMode() == com.zainai.entity.ZainBehaviourMode.INDEPENDENT
-            && zain.level() instanceof ServerLevel sl
-            && !zain.isOwnerCommandActive(sl.getGameTime())) {
-            return false;
+        if (zain.level() instanceof ServerLevel sl) {
+            if (state == ZainState.FOLLOW
+                && zain.getBehaviourMode() == com.zainai.entity.ZainBehaviourMode.INDEPENDENT
+                && !zain.isOwnerCommandActive(sl.getGameTime())) {
+                return false;
+            }
+            if (shouldYieldToLease(sl, state)) return false;
         }
         if (zain.getVehicle() instanceof Boat || owner.getVehicle() instanceof Boat) return true;
         return zain.distanceTo(owner) > Math.max(2, ZainConfig.COMMON.followDistanceBlocks.get() - 1);

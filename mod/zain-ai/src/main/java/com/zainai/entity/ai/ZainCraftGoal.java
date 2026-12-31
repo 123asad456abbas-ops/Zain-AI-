@@ -95,7 +95,22 @@ public class ZainCraftGoal extends Goal {
     }
 
     @Override
+    public void start() {
+        if (zain.level() instanceof ServerLevel sl
+            && zain.getZainState() == ZainState.CRAFT
+            && !"smelt".equalsIgnoreCase(zain.getRequestedCraftItem())) {
+            String req = zain.getRequestedCraftItem();
+            String label = (req == null || req.isBlank()) ? "torch" : req;
+            com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+                zain.getUUID(), "craft", 58, "craft:" + label, label, "crafted " + label, sl.getGameTime(), 500);
+        }
+    }
+
+    @Override
     public void stop() {
+        if (zain.level() instanceof ServerLevel sl) {
+            com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "craft", sl.getGameTime(), "crafting stopped");
+        }
         walkingToChest = false;
         chestWalkTicks = 0;
         triedChestThisCraft = false;
@@ -118,8 +133,11 @@ public class ZainCraftGoal extends Goal {
                 double distSq = zain.blockPosition().distSqr(ready.tablePos());
                 if (!busyOther || distSq <= 16.0) {
                     if (distSq > 16.0 && ++pickupWalkTicks < 180) {
-                        zain.getNavigation().moveTo(ready.tablePos().getX() + 0.5, ready.tablePos().getY(), ready.tablePos().getZ() + 0.5, 1.25D);
-                        zain.setCurrentTask("Returning to table for " + ready.itemLabel());
+                        if (com.zainai.brain.ZainUnifiedBrainEngine.isNavigationAuthorized(zain.getUUID(), "craft", 58, now)
+                            && zain.getTarget() == null) {
+                            zain.getNavigation().moveTo(ready.tablePos().getX() + 0.5, ready.tablePos().getY(), ready.tablePos().getZ() + 0.5, 1.25D);
+                            zain.setCurrentTask("Returning to table for " + ready.itemLabel());
+                        }
                         return;
                     }
                     pickupWalkTicks = 0;
@@ -178,6 +196,8 @@ public class ZainCraftGoal extends Goal {
                 }
                 if (tableStatus == -1) {
                     ZainSavedData.get(sl).recordGoalFailure("craft:" + req);
+                    com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
+                        zain.getUUID(), ZainSavedData.get(sl), "craft:" + req, false, "missing crafting table", sl.getGameTime());
                     zain.setCurrentTask("Need Crafting Table for " + req);
                     if (!autoTask) {
                         zain.sendLocalizedToOwner(
@@ -232,6 +252,9 @@ public class ZainCraftGoal extends Goal {
                 }
                 ZainSavedData data = ZainSavedData.get(sl);
                 data.clearGoalFailure("craft:" + req);
+                com.zainai.brain.ZainCognitiveEngine.rememberShortTerm(
+                    zain.getUUID(),
+                    "Staged craft on table (pending pickup): " + craftedName);
                 ZainEconomyManager.recordConsumedCategory(sl, "crafting", 1);
                 zain.playSound(SoundEvents.WOOD_PLACE, 0.7f, 1.0f);
                 long estSecs = Math.max(2L, Math.round(duration / 20.0));
@@ -263,6 +286,8 @@ public class ZainCraftGoal extends Goal {
                 data.recordCraftedItem(req, 1);
                 data.clearGoalFailure("craft:" + req);
                 data.recordRoutineCompleted("CRAFT_UPGRADE", sl.getGameTime());
+                com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
+                    zain.getUUID(), data, "craft:" + req, true, craftedName, sl.getGameTime());
                 ZainEconomyManager.recordConsumedCategory(sl, "crafting", 1);
             }
             zain.playSound(SoundEvents.WOOD_PLACE, 0.7f, 1.2f);
@@ -281,7 +306,10 @@ public class ZainCraftGoal extends Goal {
             stagingAtTable = false;
             stagedOutputs.clear();
             if (zain.level() instanceof ServerLevel sl) {
-                ZainSavedData.get(sl).recordGoalFailure("craft:" + req);
+                ZainSavedData failData = ZainSavedData.get(sl);
+                failData.recordGoalFailure("craft:" + req);
+                com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
+                    zain.getUUID(), failData, "craft:" + req, false, "missing materials", sl.getGameTime());
             }
             zain.setCurrentTask("Missing materials to craft " + req);
             if (!autoTask) {
@@ -324,6 +352,10 @@ public class ZainCraftGoal extends Goal {
         if (collected > 0) {
             inv.setChanged();
             ZainInventoryManager.equipAllBestGear(zain);
+            ZainSavedData data = ZainSavedData.get(sl);
+            String verifiedKey = "craft:" + lastLabel.trim().toLowerCase().replace(' ', '_');
+            com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
+                zain.getUUID(), data, verifiedKey, true, "collected " + collected + "x " + lastLabel, now);
             zain.playSound(SoundEvents.WOOD_PLACE, 0.7f, 1.2f);
             zain.awardSkillXp(SkillType.CRAFTING, 16 * collected, "collected crafted " + lastLabel);
             zain.setMood(ZainMood.PROUD);
@@ -353,6 +385,9 @@ public class ZainCraftGoal extends Goal {
     }
 
     private void finishCraftCycle() {
+        if (zain.level() instanceof ServerLevel sl) {
+            com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "craft", sl.getGameTime(), "craft cycle finished");
+        }
         walkingToChest = false;
         chestWalkTicks = 0;
         triedChestThisCraft = false;
@@ -396,8 +431,11 @@ public class ZainCraftGoal extends Goal {
                 zain.getLookControl().setLookAt(table.getX() + 0.5, table.getY() + 0.5, table.getZ() + 0.5);
                 return 0;
             }
-            zain.getNavigation().moveTo(table.getX() + 0.5, table.getY(), table.getZ() + 0.5, 1.25D);
-            zain.setCurrentTask("Walking to crafting table for " + req);
+            if (com.zainai.brain.ZainUnifiedBrainEngine.isNavigationAuthorized(zain.getUUID(), "craft", 58, sl.getGameTime())
+                && zain.getTarget() == null) {
+                zain.getNavigation().moveTo(table.getX() + 0.5, table.getY(), table.getZ() + 0.5, 1.25D);
+                zain.setCurrentTask("Walking to crafting table for " + req);
+            }
             return 1;
         }
         // Try placing a real Crafting Table already in backpack
@@ -485,8 +523,11 @@ public class ZainCraftGoal extends Goal {
         if (chestPos == null) return 0;
         double distSq = zain.distanceToSqr(chestPos.getX() + 0.5, chestPos.getY() + 0.5, chestPos.getZ() + 0.5);
         if (distSq > 16.0) {
-            zain.getNavigation().moveTo(chestPos.getX() + 0.5, chestPos.getY(), chestPos.getZ() + 0.5, 1.25D);
-            zain.setCurrentTask("Fetching crafting supplies from chest");
+            if (com.zainai.brain.ZainUnifiedBrainEngine.isNavigationAuthorized(zain.getUUID(), "craft", 58, sl.getGameTime())
+                && zain.getTarget() == null) {
+                zain.getNavigation().moveTo(chestPos.getX() + 0.5, chestPos.getY(), chestPos.getZ() + 0.5, 1.25D);
+                zain.setCurrentTask("Fetching crafting supplies from chest");
+            }
             return 1;
         }
         Container container = ZainBlockInteractHelper.resolveContainer(sl, chestPos);
@@ -501,70 +542,70 @@ public class ZainCraftGoal extends Goal {
         // Always pull relevant wood/logs/planks (all types) and sticks if short
         if (countTotalPlanks(inv) < 8) {
             for (Item[] p : PLANK_LOG_PAIRS) {
-                batchPulled += pullFromOpenContainer(container, inv, p[0], 8);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, p[0], 8);
                 if (countTotalPlanks(inv) >= 8) break;
             }
             if (countTotalPlanks(inv) < 8) {
                 for (Item[] p : PLANK_LOG_PAIRS) {
-                    batchPulled += pullFromOpenContainer(container, inv, p[1], 4);
+                    batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, p[1], 4);
                     if (countTotalLogs(inv) >= 4) break;
                 }
             }
         }
         if (ZainInventoryManager.countItem(inv, Items.STICK) < 4) {
-            batchPulled += pullFromOpenContainer(container, inv, Items.STICK, 8);
+            batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.STICK, 8);
         }
         if (r.contains("torch") && ZainResourcePlanner.countFuel(inv) < 8) {
-            batchPulled += pullFromOpenContainer(container, inv, Items.COAL, 8);
-            batchPulled += pullFromOpenContainer(container, inv, Items.CHARCOAL, 8);
+            batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.COAL, 8);
+            batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.CHARCOAL, 8);
         }
         if (r.contains("bread") && ZainInventoryManager.countItem(inv, Items.WHEAT) < 6) {
-            batchPulled += pullFromOpenContainer(container, inv, Items.WHEAT, 12);
+            batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.WHEAT, 12);
         }
         if (r.contains("bow") && ZainInventoryManager.countItem(inv, Items.STRING) < 3) {
-            batchPulled += pullFromOpenContainer(container, inv, Items.STRING, 6);
+            batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.STRING, 6);
         }
         if (r.contains("arrow")) {
             if (ZainInventoryManager.countItem(inv, Items.FLINT) < 4) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.FLINT, 8);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.FLINT, 8);
             }
             if (ZainInventoryManager.countItem(inv, Items.FEATHER) < 4) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.FEATHER, 8);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.FEATHER, 8);
             }
         }
         if (r.contains("flint") || r.contains("lighter")) {
             if (ZainInventoryManager.countItem(inv, Items.FLINT) < 1) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.FLINT, 2);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.FLINT, 2);
             }
             if (ZainInventoryManager.countItem(inv, Items.IRON_INGOT) < 1) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.IRON_INGOT, 4);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.IRON_INGOT, 4);
             }
         }
         if (r.contains("bed") && ZainResourcePlanner.countWool(inv) < 3) {
             for (Item w : ALL_WOOLS) {
-                batchPulled += pullFromOpenContainer(container, inv, w, 3);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, w, 3);
                 if (ZainResourcePlanner.countWool(inv) >= 3) break;
             }
         }
         if (r.contains("netherite")) {
-            batchPulled += pullFromOpenContainer(container, inv, Items.NETHERITE_INGOT, 2);
-            batchPulled += pullFromOpenContainer(container, inv, Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE, 2);
+            batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.NETHERITE_INGOT, 2);
+            batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE, 2);
             if (r.contains("pick")) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.DIAMOND_PICKAXE, 1);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.DIAMOND_PICKAXE, 1);
             } else if (r.contains("sword")) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.DIAMOND_SWORD, 1);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.DIAMOND_SWORD, 1);
             } else if (r.contains("axe")) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.DIAMOND_AXE, 1);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.DIAMOND_AXE, 1);
             } else if (r.contains("shovel") || r.contains("spade")) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.DIAMOND_SHOVEL, 1);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.DIAMOND_SHOVEL, 1);
             } else if (r.contains("helmet") || r.contains("cap")) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.DIAMOND_HELMET, 1);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.DIAMOND_HELMET, 1);
             } else if (r.contains("chestplate")) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.DIAMOND_CHESTPLATE, 1);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.DIAMOND_CHESTPLATE, 1);
             } else if (r.contains("legging") || r.contains("pants")) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.DIAMOND_LEGGINGS, 1);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.DIAMOND_LEGGINGS, 1);
             } else if (r.contains("boot")) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.DIAMOND_BOOTS, 1);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.DIAMOND_BOOTS, 1);
             }
         }
         // Always grab cobble/iron/diamond if crafting tools, armor, furnace, shield, bucket
@@ -575,32 +616,32 @@ public class ZainCraftGoal extends Goal {
             || r.contains("boot");
         if (needsMineral) {
             if (ZainInventoryManager.countItem(inv, Items.COBBLESTONE) < 8) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.COBBLESTONE, 12);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.COBBLESTONE, 12);
             }
             if (ZainInventoryManager.countItem(inv, Items.IRON_INGOT) < 8) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.IRON_INGOT, 8);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.IRON_INGOT, 8);
             }
             if (ZainInventoryManager.countItem(inv, Items.DIAMOND) < 8) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.DIAMOND, 8);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.DIAMOND, 8);
             }
         }
         if (r.contains("enchant") || r.contains("bookshelf")) {
             if (ZainInventoryManager.countItem(inv, Items.OBSIDIAN) < 4) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.OBSIDIAN, 4);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.OBSIDIAN, 4);
             }
             if (ZainInventoryManager.countItem(inv, Items.BOOK) < 3) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.BOOK, 3);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.BOOK, 3);
             }
             if (ZainInventoryManager.countItem(inv, Items.DIAMOND) < 2) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.DIAMOND, 2);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.DIAMOND, 2);
             }
         }
         if (r.contains("anvil")) {
             if (ZainInventoryManager.countItem(inv, Items.IRON_BLOCK) < 3) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.IRON_BLOCK, 3);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.IRON_BLOCK, 3);
             }
             if (ZainInventoryManager.countItem(inv, Items.IRON_INGOT) < 31) {
-                batchPulled += pullFromOpenContainer(container, inv, Items.IRON_INGOT, 31);
+                batchPulled += ZainInventoryManager.pullFromOpenContainer(container, inv, Items.IRON_INGOT, 31);
             }
         }
         if (batchPulled > 0) {
@@ -610,26 +651,6 @@ public class ZainCraftGoal extends Goal {
         ZainEconomyManager.indexContainer(sl, chestPos, container);
         ZainBlockInteractHelper.setContainerVisualOpen(sl, chestPos, false);
         return (pulled + batchPulled) > 0 ? 2 : 0;
-    }
-
-    private int pullFromOpenContainer(Container container, SimpleContainer inv, Item item, int maxCount) {
-        int moved = 0;
-        for (int c = 0; c < container.getContainerSize() && moved < maxCount; c++) {
-            ItemStack cs = container.getItem(c);
-            if (!cs.is(item)) continue;
-            int want = Math.min(maxCount - moved, cs.getCount());
-            ItemStack part = cs.copy();
-            part.setCount(want);
-            ItemStack leftover = inv.addItem(part);
-            int actuallyAdded = want - leftover.getCount();
-            if (actuallyAdded > 0) {
-                cs.shrink(actuallyAdded);
-                if (cs.isEmpty()) container.setItem(c, ItemStack.EMPTY);
-                moved += actuallyAdded;
-            }
-            if (!leftover.isEmpty()) break;
-        }
-        return moved;
     }
 
     private String craftRequestedOrEssential(SimpleContainer inv, String req) {

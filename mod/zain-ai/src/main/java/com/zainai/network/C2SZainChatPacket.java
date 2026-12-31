@@ -74,37 +74,68 @@ public final class C2SZainChatPacket {
         if (player == null || rawMessage == null || rawMessage.isBlank()) return;
         String message = rawMessage.trim();
         ZainSavedData data = ZainSavedData.get(player.serverLevel());
-        ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
-        if (zain == null) {
-            if (data.isPendingRespawn()) {
-                long remTicks = Math.max(0L, data.getRespawnReadyGameTime() - player.serverLevel().getServer().overworld().getGameTime());
-                long remSec = (remTicks + 19L) / 20L;
-                player.displayClientMessage(
-                    net.minecraft.network.chat.Component.literal("§e[Zain] §fRespawning in " + remSec + "s..."),
-                    false
-                );
+        ZainEntity zain = resolveZainOrNotifyRespawn(player);
+        if (zain == null) return;
+        MinecraftServer server = player.serverLevel().getServer();
+
+        // Check honest local world-history queries first (zero hallucination, works online & offline)
+        String chronicleReply = com.zainai.data.ZainWorldChronicle.tryAnswerHistoryQuery(
+            message, data, player.serverLevel(), zain);
+        if (chronicleReply != null && !chronicleReply.isBlank()) {
+            recordTurn(player.getUUID(), "Player", message);
+            recordTurn(player.getUUID(), "Zain", chronicleReply);
+            zain.sendChatToOwner(chronicleReply, zain.getMood(), data.getLanguagePreference());
+            return;
+        }
+
+        // Direct owner-gated Storage & Trading intelligence commands
+        if (C2SZainCommandPacket.hasControlPermission(player, data)) {
+            String storageReply = com.zainai.entity.ai.ZainEconomyManager.tryHandleStorageCommand(
+                message, zain, player.serverLevel(), player, data);
+            if (storageReply != null && !storageReply.isBlank()) {
+                recordTurn(player.getUUID(), "Player", message);
+                recordTurn(player.getUUID(), "Zain", storageReply);
+                zain.sendChatToOwner(storageReply, zain.getMood(), data.getLanguagePreference());
                 return;
             }
-            zain = ZainEntity.findOrSummon(player.serverLevel(), player);
-            if (zain == null) return;
+            String tradeReply = com.zainai.expansion.ZainTradingManager.tryHandleTradingCommand(
+                message, zain, player.serverLevel(), player, data);
+            if (tradeReply != null && !tradeReply.isBlank()) {
+                recordTurn(player.getUUID(), "Player", message);
+                recordTurn(player.getUUID(), "Zain", tradeReply);
+                zain.sendChatToOwner(tradeReply, zain.getMood(), data.getLanguagePreference());
+                return;
+            }
         }
-        MinecraftServer server = player.serverLevel().getServer();
 
         // Check offline fallback immediately if no API key exists
         if (!GeminiApiKeyProvider.hasKey()) {
+            if (!C2SZainCommandPacket.hasControlPermission(player, data)) {
+                zain.sendChatToOwner("Only the companion owner can issue physical commands.", zain.getMood(), data.getLanguagePreference());
+                return;
+            }
             applyOfflineIntent(zain, player, message);
             return;
         }
 
-        // Capture casual shared plans or promises mentioned in chat
-        com.zainai.entity.ai.ZainLifeManager.tryCapturePromiseFromChat(data, message);
+        boolean canControl = C2SZainCommandPacket.hasControlPermission(player, data);
+        // Capture casual shared plans or promises mentioned in chat (owner only)
+        if (canControl) {
+            com.zainai.entity.ai.ZainLifeManager.tryCapturePromiseFromChat(data, message);
+        }
+        NaturalCommandParser.SocialIntent socialIntent = NaturalCommandParser.classifySocialIntent(
+            message, !data.getPendingPermissionKey().isEmpty());
 
-        // Build live context system instruction + recent chat turns
+        // Build live context system instruction + recent chat turns (including Intelligence 4.0 brief)
         String pendingBuild = data.getActiveBuildPlan() != null
             ? data.getActiveBuildPlan().toSummaryLine() : "";
+        String strategicBrief = com.zainai.brain.ZainCognitiveEngine.buildStrategicBrief(zain.getUUID(), data);
         String brainKnowledge = com.zainai.entity.ai.ZainCampaignManager.buildCampaignStatus(zain, player.serverLevel(), data)
             + " | " + com.zainai.entity.ai.ZainResourcePlanner.buildStatusSummary(zain)
-            + " | " + data.toBrainKnowledgeSummary();
+            + " | " + data.toBrainKnowledgeSummary()
+            + " | " + data.getChronicle().buildPromptContextBlock()
+            + (strategicBrief.isEmpty() ? "" : " | " + strategicBrief)
+            + " | SocialIntent=" + socialIntent.name();
         String lifeContext = com.zainai.entity.ai.ZainLifeManager.buildAiLifeContext(zain, player.serverLevel(), data);
         String systemPrompt = ZainPersonality.buildSystemInstruction(
             player.getGameProfile().getName(),
@@ -125,37 +156,14 @@ public final class C2SZainChatPacket {
         );
         String historyPrompt = buildPromptWithHistory(player.getUUID(), message);
 
-        // Execute clear physical commands immediately (e.g. "give me wood", "collect 20 oak logs", "follow me")
-        NaturalCommandParser.ParsedIntent immediateIntent = NaturalCommandParser.parse(message, true);
+        // Execute clear physical commands immediately (owner only) — NEVER auto-execute FUTURE_INTENTION sentences!
+        NaturalCommandParser.ParsedIntent immediateIntent = (!canControl || socialIntent == NaturalCommandParser.SocialIntent.FUTURE_INTENTION)
+            ? null : NaturalCommandParser.parse(message, true);
         if (immediateIntent != null && isDirectImmediateAction(immediateIntent)) {
             recordTurn(player.getUUID(), "Player", message);
             applyIntentAction(zain, player, immediateIntent);
-            String lang = data.getLanguagePreference();
-            // For GIVE/ATTACK/HOME/PROTECT ZainEntity already sends exact factual feedback!
-            if (immediateIntent.parameter() == null
-                || (!immediateIntent.parameter().startsWith("GIVE:")
-                    && !immediateIntent.parameter().startsWith("DELIVER:")
-                    && !immediateIntent.parameter().startsWith("FETCH_CHEST:")
-                    && !"DEPOSIT_CHEST".equals(immediateIntent.parameter())
-                    && !"EQUIP_GEAR".equals(immediateIntent.parameter())
-                    && !immediateIntent.parameter().startsWith("ATTACK:")
-                    && !"SET_HOME".equals(immediateIntent.parameter())
-                    && !"GO_HOME".equals(immediateIntent.parameter())
-                    && !"TPA_ACCEPT".equals(immediateIntent.parameter())
-                    && !"TPA_DENY".equals(immediateIntent.parameter())
-                    && !"TPA_CANCEL".equals(immediateIntent.parameter())
-                    && !"TPA_HERE".equals(immediateIntent.parameter())
-                    && !"TPA_TO_ZAIN".equals(immediateIntent.parameter())
-                    && !"WHERE_ARE_YOU".equals(immediateIntent.parameter())
-                    && !"WHAT_ARE_YOU_DOING".equals(immediateIntent.parameter())
-                    && !"WHY_DOING".equals(immediateIntent.parameter())
-                    && !"ADVENTURE_PREP".equals(immediateIntent.parameter())
-                    && !"IMPROVE_HOME".equals(immediateIntent.parameter())
-                    && !"KINGDOM_REPORT".equals(immediateIntent.parameter())
-                    && !"JOURNAL_SUMMARY".equals(immediateIntent.parameter())
-                    && !"PAUSE_AUTONOMY".equals(immediateIntent.parameter())
-                    && !"RESUME_AUTONOMY".equals(immediateIntent.parameter()))) {
-                zain.sendChatToOwner(immediateIntent.reply(), zain.getMood(), lang);
+            if (!isSelfReportingParam(immediateIntent.parameter())) {
+                zain.sendChatToOwner(immediateIntent.reply(), zain.getMood(), data.getLanguagePreference());
                 recordTurn(player.getUUID(), "Zain", immediateIntent.reply());
             }
             zain.syncSnapshotToOwner();
@@ -177,13 +185,24 @@ public final class C2SZainChatPacket {
                     }
                     if (reply != null && reply.ok() && !reply.text().isBlank()) {
                         String cleanText = extractAndApplyReactions(activeZain, reply.text());
+                        if (canControl) {
+                            com.zainai.data.ZainWorldChronicle.ParseResult memRes =
+                                com.zainai.data.ZainWorldChronicle.parseAndApplyMemUpdates(cleanText, data, "gemini_confirmed");
+                            cleanText = memRes.cleanedText();
+                        } else {
+                            cleanText = cleanText.replaceAll("(?is)\\[MEM_UPDATE\\].*?\\[/MEM_UPDATE\\]", "").trim();
+                        }
                         recordTurn(playerId, "Player", message);
                         recordTurn(playerId, "Zain", cleanText);
-                        activeZain.addFriendship(2);
+                        if (canControl) {
+                            activeZain.addFriendship(2);
+                        }
                         activeZain.sendChatToOwner(cleanText, activeZain.getMood(), data.getLanguagePreference());
-                        NaturalCommandParser.ParsedIntent intent = NaturalCommandParser.parse(message, true);
-                        if (intent != null) {
-                            applyIntentAction(activeZain, player, intent);
+                        if (canControl && socialIntent != NaturalCommandParser.SocialIntent.FUTURE_INTENTION) {
+                            NaturalCommandParser.ParsedIntent intent = NaturalCommandParser.parse(message, true);
+                            if (intent != null) {
+                                applyIntentAction(activeZain, player, intent);
+                            }
                         }
                         activeZain.syncSnapshotToOwner();
                     } else {
@@ -290,20 +309,29 @@ public final class C2SZainChatPacket {
         return cleaned.isEmpty() ? rawReply.trim() : cleaned;
     }
 
-    private static void applyOfflineIntent(ZainEntity zain, ServerPlayer player, String message) {
-        NaturalCommandParser.ParsedIntent intent = NaturalCommandParser.parse(message, false);
-        if (intent == null) {
-            zain.sendLocalizedToOwner(
-                "Commands try karo: follow me, stay here, give me wood, collect 20 oak logs, attack zombie, protect me, open inv, go home — ya Z -> Key tab mein Gemini key daalo.",
-                "Try: follow me, stay here, give me wood, collect 20 oak logs, attack zombie, protect me, open inv, go home — or add your Gemini API key in Z -> Key tab.",
-                "کمانڈز آزمائیں: follow me, stay here, give me wood, open inv — یا Z دبا کر Key ٹیب میں Gemini کی ڈالیں۔",
-                zain.getMood()
+    /** Shared server-side Zain lookup with respawn-countdown notification (reused by packets). */
+    public static ZainEntity resolveZainOrNotifyRespawn(ServerPlayer player) {
+        if (player == null) return null;
+        ZainSavedData data = ZainSavedData.get(player.serverLevel());
+        ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+        if (zain != null) return zain;
+        if (data.isPendingRespawn()) {
+            MinecraftServer srv = player.serverLevel().getServer();
+            long now = srv != null ? srv.overworld().getGameTime() : player.serverLevel().getGameTime();
+            long remTicks = Math.max(0L, data.getRespawnReadyGameTime() - now);
+            long remSec = (remTicks + 19L) / 20L;
+            player.displayClientMessage(
+                net.minecraft.network.chat.Component.literal("§e[Zain] §fRespawning in " + remSec + "s..."),
+                false
             );
-            return;
+            return null;
         }
-        applyIntentAction(zain, player, intent);
-        String p = intent.parameter() == null ? "" : intent.parameter();
-        boolean alreadySpoke = p.startsWith("GIVE:") || p.startsWith("DELIVER:") || p.startsWith("FETCH_CHEST:")
+        return ZainEntity.findOrSummon(player.serverLevel(), player);
+    }
+
+    private static boolean isSelfReportingParam(String rawParam) {
+        String p = rawParam == null ? "" : rawParam;
+        return p.startsWith("GIVE:") || p.startsWith("DELIVER:") || p.startsWith("FETCH_CHEST:")
             || "DEPOSIT_CHEST".equals(p) || "EQUIP_GEAR".equals(p)
             || p.startsWith("ATTACK:") || "SET_HOME".equals(p) || "GO_HOME".equals(p)
             || "TPA_ACCEPT".equals(p) || "TPA_DENY".equals(p) || "TPA_CANCEL".equals(p)
@@ -311,33 +339,45 @@ public final class C2SZainChatPacket {
             || "WHERE_ARE_YOU".equals(p) || "WHAT_ARE_YOU_DOING".equals(p) || "WHY_DOING".equals(p)
             || "ADVENTURE_PREP".equals(p) || "IMPROVE_HOME".equals(p) || "KINGDOM_REPORT".equals(p)
             || "JOURNAL_SUMMARY".equals(p) || "PAUSE_AUTONOMY".equals(p) || "RESUME_AUTONOMY".equals(p);
-        if (!alreadySpoke) {
-            String lang = ZainSavedData.get(player.serverLevel()).getLanguagePreference();
-            zain.sendChatToOwner(intent.reply(), zain.getMood(), lang);
+    }
+
+    private static boolean tryRunLocalIntent(ZainEntity zain, ServerPlayer player, String message) {
+        ZainSavedData data = ZainSavedData.get(player.serverLevel());
+        NaturalCommandParser.SocialIntent social = NaturalCommandParser.classifySocialIntent(
+            message, !data.getPendingPermissionKey().isEmpty());
+        if (social == NaturalCommandParser.SocialIntent.FUTURE_INTENTION) {
+            com.zainai.entity.ai.ZainLifeManager.tryCapturePromiseFromChat(data, message);
+            com.zainai.brain.ZainCognitiveEngine.rememberShortTerm(zain.getUUID(), "Future plan noted: " + message);
+            zain.sendLocalizedToOwner(
+                "Samajh gaya! Ye future plan yaad rakh liya — jab bolo tab shuru karenge.",
+                "Got it! Saved that as a future plan — tell me whenever you're ready to start.",
+                "سمجھ گیا! یہ مستقبل کا منصوبہ یاد رکھ لیا — جب کہو گے شروع کریں گے۔",
+                ZainMood.CURIOUS
+            );
+            return true;
+        }
+        NaturalCommandParser.ParsedIntent intent = NaturalCommandParser.parse(message, false);
+        if (intent == null) return false;
+        applyIntentAction(zain, player, intent);
+        if (!isSelfReportingParam(intent.parameter())) {
+            zain.sendChatToOwner(intent.reply(), zain.getMood(), data.getLanguagePreference());
         }
         zain.syncSnapshotToOwner();
+        return true;
+    }
+
+    private static void applyOfflineIntent(ZainEntity zain, ServerPlayer player, String message) {
+        if (tryRunLocalIntent(zain, player, message)) return;
+        zain.sendLocalizedToOwner(
+            "Commands try karo: follow me, stay here, give me wood, collect 20 oak logs, attack zombie, protect me, open inv, go home — ya Z -> Key tab mein Gemini key daalo.",
+            "Try: follow me, stay here, give me wood, collect 20 oak logs, attack zombie, protect me, open inv, go home — or add your Gemini API key in Z -> Key tab.",
+            "کمانڈز آزمائیں: follow me, stay here, give me wood, open inv — یا Z دبا کر Key ٹیب میں Gemini کی ڈالیں۔",
+            zain.getMood()
+        );
     }
 
     private static void applyApiFailureFallback(ZainEntity zain, ServerPlayer player, String message, String reason) {
-        NaturalCommandParser.ParsedIntent intent = NaturalCommandParser.parse(message, false);
-        if (intent != null) {
-            applyIntentAction(zain, player, intent);
-            String p = intent.parameter() == null ? "" : intent.parameter();
-            boolean alreadySpoke = p.startsWith("GIVE:") || p.startsWith("DELIVER:") || p.startsWith("FETCH_CHEST:")
-                || "DEPOSIT_CHEST".equals(p) || "EQUIP_GEAR".equals(p)
-                || p.startsWith("ATTACK:") || "SET_HOME".equals(p) || "GO_HOME".equals(p)
-                || "TPA_ACCEPT".equals(p) || "TPA_DENY".equals(p) || "TPA_CANCEL".equals(p)
-                || "TPA_HERE".equals(p) || "TPA_TO_ZAIN".equals(p)
-                || "WHERE_ARE_YOU".equals(p) || "WHAT_ARE_YOU_DOING".equals(p) || "WHY_DOING".equals(p)
-            || "ADVENTURE_PREP".equals(p) || "IMPROVE_HOME".equals(p) || "KINGDOM_REPORT".equals(p)
-            || "JOURNAL_SUMMARY".equals(p) || "PAUSE_AUTONOMY".equals(p) || "RESUME_AUTONOMY".equals(p);
-            if (!alreadySpoke) {
-                String lang = ZainSavedData.get(player.serverLevel()).getLanguagePreference();
-                zain.sendChatToOwner(intent.reply(), zain.getMood(), lang);
-            }
-            zain.syncSnapshotToOwner();
-            return;
-        }
+        if (tryRunLocalIntent(zain, player, message)) return;
         String safeReason = reason == null ? "AI service temporarily unavailable" : reason.trim();
         if (safeReason.length() > 140) safeReason = safeReason.substring(0, 140) + "...";
         zain.sendLocalizedToOwner(
@@ -346,6 +386,15 @@ public final class C2SZainChatPacket {
             "AI ابھی جواب نہیں دے رہا (" + safeReason + ")۔ لوکل کمانڈز ابھی بھی کام کرتی ہیں۔",
             zain.getMood()
         );
+    }
+
+    /** Shared server-side parsed-intent executor reused by the in-game Dashboard Command Centre. */
+    public static boolean executeParsedIntent(ZainEntity zain, ServerPlayer player, NaturalCommandParser.ParsedIntent intent) {
+        if (zain == null || player == null || intent == null) return false;
+        ZainSavedData data = ZainSavedData.get(player.serverLevel());
+        if (!C2SZainCommandPacket.hasControlPermission(player, data)) return false;
+        applyIntentAction(zain, player, intent);
+        return true;
     }
 
     private static void applyIntentAction(ZainEntity zain, ServerPlayer player, NaturalCommandParser.ParsedIntent intent) {
@@ -504,23 +553,21 @@ public final class C2SZainChatPacket {
             return;
         }
         if ("PAUSE_AUTONOMY".equals(p)) {
-            com.zainai.brain.ZainBrainCore.pauseActiveTask(data, "Paused by owner command");
-            data.setAutonomyPaused(true);
-            zain.setAutonomousTaskActive(false);
+            com.zainai.brain.ZainUnifiedBrainEngine.handleOwnerPause(zain, player.serverLevel(), data, "Paused by owner command");
             zain.sendLocalizedToOwner(
-                "Brain 2.0 autonomous tasks pause kar diye — jab chaho resume bolo.",
-                "Paused all autonomous Brain 2.0 activities until you resume.",
+                "Unified Brain autonomous tasks pause kar diye — jab chaho resume bolo.",
+                "Paused all autonomous Unified Brain activities until you resume.",
                 "تمام خودکار سرگرمیاں روک دی گئیں۔",
                 com.zainai.entity.ZainMood.CAUTIOUS
             );
             return;
         }
         if ("RESUME_AUTONOMY".equals(p)) {
-            data.setAutonomyPaused(false);
             zain.setAutonomous(true);
+            com.zainai.brain.ZainUnifiedBrainEngine.handleOwnerResume(zain, player.serverLevel(), data, player);
             zain.sendLocalizedToOwner(
-                "Brain 2.0 autonomous tasks dubara shuru kar diye!",
-                "Resumed Brain 2.0 autonomous activities!",
+                "Unified Brain autonomous tasks dubara shuru kar diye!",
+                "Resumed Unified Brain autonomous activities!",
                 "خودکار سرگرمیاں دوبارہ شروع کر دیں!",
                 com.zainai.entity.ZainMood.CHEERFUL
             );

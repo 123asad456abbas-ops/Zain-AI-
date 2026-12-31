@@ -1,0 +1,1886 @@
+package com.zainai.brain;
+
+import com.zainai.building.BuildPlan;
+import com.zainai.building.ProceduralHouseBuilder;
+import com.zainai.config.ZainConfig;
+import com.zainai.data.MemoryEntry;
+import com.zainai.data.SkillType;
+import com.zainai.data.ZainPersonality;
+import com.zainai.data.ZainSavedData;
+import com.zainai.entity.ZainBehaviourMode;
+import com.zainai.entity.ZainEntity;
+import com.zainai.entity.ZainMood;
+import com.zainai.entity.ZainState;
+import com.zainai.entity.ai.ThreatEvaluator;
+import com.zainai.entity.ai.ZainBlockInteractHelper;
+import com.zainai.entity.ai.ZainCampaignManager;
+import com.zainai.entity.ai.ZainDecisionCycle;
+import com.zainai.entity.ai.ZainEconomyManager;
+import com.zainai.entity.ai.ZainIndependentPlanner;
+import com.zainai.entity.ai.ZainInventoryManager;
+import com.zainai.entity.ai.ZainLifeManager;
+import com.zainai.entity.ai.ZainMiningPlanner;
+import com.zainai.entity.ai.ZainProgressionHelper;
+import com.zainai.entity.ai.ZainResourcePlanner;
+import com.zainai.entity.ai.ZainRoutineScheduler;
+import com.zainai.entity.ai.ZainTeamworkCoordinator;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * SINGLE UNIFIED BRAIN ENGINE — Sole Authoritative Decision, Authorization & Movement Arbiter.
+ *
+ * Pipeline:
+ *   ZainAutonomousBrainGoal / Owner Command / Planner Proposal
+ *     -> ZainUnifiedBrainEngine -> BrainContext -> Situation Analysis -> Goal Evaluation
+ *     -> Priority Selection -> Task Authorization -> Central Task Controller
+ *     -> Specialist Execution Module -> Result Verification -> Memory Update
+ */
+public final class ZainUnifiedBrainEngine {
+    public enum PipelineStage {
+        WORLD_OBSERVATION,
+        PERCEPTION,
+        SITUATION_ANALYSIS,
+        MEMORY_RETRIEVAL,
+        GOAL_EVALUATION,
+        PLAN_GENERATION,
+        PRIORITY_SELECTION,
+        TASK_AUTHORIZATION,
+        TASK_EXECUTION,
+        RESULT_VERIFICATION,
+        MEMORY_UPDATE
+    }
+
+    public enum TaskState {
+        QUEUED,
+        AUTHORIZED,
+        ACTIVE,
+        PAUSED,
+        VERIFYING,
+        COMPLETED,
+        FAILED,
+        CANCELLED
+    }
+
+    public enum TaskSource {
+        EMERGENCY_SURVIVAL,
+        OWNER_COMMAND,
+        OWNER_ASSIST,
+        ACTIVE_OWNER_TASK,
+        COGNITIVE_GOAL,
+        PLANNER_PROPOSAL,
+        SURVIVAL_FALLBACK,
+        ROUTINE_EXPLORE
+    }
+
+    // Strict central priority hierarchy
+    public static final int PRIO_EMERGENCY_SURVIVAL = 100;
+    public static final int PRIO_OWNER_COMMAND = 90;
+    public static final int PRIO_OWNER_ASSIST = 75;
+    public static final int PRIO_ACTIVE_OWNER_TASK = 65;
+    public static final int PRIO_AUTONOMOUS_SURVIVAL = 50;
+    public static final int PRIO_ROUTINE_EXPLORE = 30;
+
+    public static final int MAX_ENTITY_CONTEXTS = 32;
+    public static final int MAX_TASK_QUEUE = 12;
+    private static final int DEFAULT_MAX_RETRIES = 2;
+    private static final int DEFAULT_TIMEOUT_TICKS = 600;
+
+    private static final AtomicLong UNIFIED_TASK_SEQ = new AtomicLong(1L);
+    private static final AtomicLong AUTH_TOKEN_SEQ = new AtomicLong(1L);
+    private static final Map<UUID, BrainContext> CONTEXTS = new ConcurrentHashMap<>();
+
+    /**
+     * Centrally authorized task record with full ownership, timeout, resources & verification contract.
+     */
+    public record UnifiedTask(
+        long seqId,
+        long authToken,
+        UUID ownerEntityId,
+        String serverKey,
+        String dimensionId,
+        String goalKey,
+        String label,
+        TaskSource source,
+        ZainCognitiveEngine.ActionKind actionKind,
+        String targetParam,
+        int targetCount,
+        int priority,
+        TaskState state,
+        String requiredResources,
+        String executionOwner,
+        String expectedOutcome,
+        String verificationRequirement,
+        String reason,
+        String progressNote,
+        String failureReason,
+        int retryCount,
+        int maxRetries,
+        long startTick,
+        int timeoutTicks,
+        long updatedTick,
+        boolean verified
+    ) {
+        public UnifiedTask withState(TaskState nextState, String note, String failReason, long nowTick, boolean isVerified) {
+            return new UnifiedTask(
+                seqId, authToken, ownerEntityId, serverKey, dimensionId, goalKey, label, source, actionKind,
+                targetParam, targetCount, priority, nextState, requiredResources, executionOwner,
+                expectedOutcome, verificationRequirement, reason,
+                note == null ? progressNote : note,
+                failReason == null ? failureReason : failReason,
+                retryCount, maxRetries, startTick, timeoutTicks, nowTick, isVerified
+            );
+        }
+
+        public UnifiedTask withAuth(String execOwner, long newToken, long nowTick, int newTimeout) {
+            return new UnifiedTask(
+                seqId, newToken, ownerEntityId, serverKey, dimensionId, goalKey, label, source, actionKind,
+                targetParam, targetCount, priority, TaskState.AUTHORIZED, requiredResources, execOwner,
+                expectedOutcome, verificationRequirement, reason,
+                "authorized for " + execOwner, "",
+                retryCount, maxRetries, nowTick, newTimeout, nowTick, false
+            );
+        }
+
+        public UnifiedTask withRetry(String failReason, long nowTick) {
+            return new UnifiedTask(
+                seqId, authToken, ownerEntityId, serverKey, dimensionId, goalKey, label, source, actionKind,
+                targetParam, targetCount, priority, TaskState.PAUSED, requiredResources, executionOwner,
+                expectedOutcome, verificationRequirement, reason,
+                progressNote, failReason,
+                retryCount + 1, maxRetries, startTick, timeoutTicks, nowTick, false
+            );
+        }
+
+        public boolean isTerminal() {
+            return state == TaskState.COMPLETED || state == TaskState.FAILED || state == TaskState.CANCELLED;
+        }
+
+        public boolean isExpired(long nowTick) {
+            return timeoutTicks > 0 && (nowTick - startTick) > timeoutTicks;
+        }
+    }
+
+    /**
+     * Central authorization token held by at most ONE execution module per Zain.
+     */
+    public record TaskAuthorization(
+        long authToken,
+        long taskId,
+        UUID entityId,
+        String dimensionId,
+        String executionOwner,
+        int priority,
+        long grantedTick,
+        int timeoutTicks,
+        String taskKey,
+        String expectedOutcome
+    ) {
+        public boolean isExpired(long nowTick) {
+            return timeoutTicks > 0 && (nowTick - grantedTick) > timeoutTicks;
+        }
+    }
+
+    private static final class BrainContext {
+        final UUID entityId;
+        String serverKey = "";
+        String dimensionId = "";
+        UnifiedTask activeTask = null;
+        TaskAuthorization activeAuth = null;
+        final Deque<UnifiedTask> taskQueue = new ArrayDeque<>();
+        PipelineStage lastStage = PipelineStage.WORLD_OBSERVATION;
+        long lastCycleTick = -1L;
+        String lastDecisionReason = "idle";
+        String lastRoutineHint = "";
+        String lastShortageSummary = "none";
+        String lastTeamSummary = "";
+        int completedTasks = 0;
+        int interruptedTasks = 0;
+        int failedTasks = 0;
+        int rejectedExecutions = 0;
+        int droppedLowPriorityTasks = 0;
+        int idleExploreTicks = 0;
+
+        BrainContext(UUID entityId) {
+            this.entityId = entityId;
+        }
+    }
+
+    public record CycleResult(
+        PipelineStage finalStage,
+        UnifiedTask activeTask,
+        TaskAuthorization authorization,
+        int queuedCount,
+        String reason,
+        boolean dispatched
+    ) {}
+
+    private ZainUnifiedBrainEngine() {}
+
+    // ---- Per-Entity Context Lifecycle & Isolation ----
+
+    private static BrainContext context(UUID entityId) {
+        UUID key = entityId != null ? entityId : new UUID(0L, 0L);
+        BrainContext existing = CONTEXTS.get(key);
+        if (existing != null) return existing;
+        synchronized (CONTEXTS) {
+            existing = CONTEXTS.get(key);
+            if (existing != null) return existing;
+            if (CONTEXTS.size() >= MAX_ENTITY_CONTEXTS) {
+                UUID victim = null;
+                long oldest = Long.MAX_VALUE;
+                for (Map.Entry<UUID, BrainContext> e : CONTEXTS.entrySet()) {
+                    BrainContext c = e.getValue();
+                    boolean idle = c.activeTask == null || c.activeTask.isTerminal();
+                    if (idle && c.lastCycleTick < oldest) {
+                        oldest = c.lastCycleTick;
+                        victim = e.getKey();
+                    }
+                }
+                if (victim == null) {
+                    // Fallback: evict lowest-priority oldest context without emergency/owner command
+                    int lowestPrio = PRIO_OWNER_COMMAND;
+                    for (Map.Entry<UUID, BrainContext> e : CONTEXTS.entrySet()) {
+                        BrainContext c = e.getValue();
+                        int p = c.activeTask == null ? 0 : c.activeTask.priority();
+                        if (p < lowestPrio && c.lastCycleTick < oldest) {
+                            lowestPrio = p;
+                            oldest = c.lastCycleTick;
+                            victim = e.getKey();
+                        }
+                    }
+                }
+                if (victim != null) CONTEXTS.remove(victim);
+            }
+            BrainContext created = new BrainContext(key);
+            CONTEXTS.put(key, created);
+            return created;
+        }
+    }
+
+    public static void clearEntityState(UUID entityId) {
+        if (entityId == null) return;
+        BrainContext ctx = CONTEXTS.remove(entityId);
+        if (ctx != null) {
+            synchronized (ctx) {
+                ctx.activeTask = null;
+                ctx.activeAuth = null;
+                ctx.taskQueue.clear();
+            }
+        }
+    }
+
+    public static void resetSessionState() {
+        CONTEXTS.clear();
+    }
+
+    public static int getActiveContextCount() {
+        return CONTEXTS.size();
+    }
+
+    public static void onDimensionChanged(UUID entityId, String newDimId) {
+        if (entityId == null || newDimId == null || newDimId.isBlank()) return;
+        BrainContext ctx = context(entityId);
+        synchronized (ctx) {
+            if (!ctx.dimensionId.isEmpty() && !ctx.dimensionId.equals(newDimId)) {
+                ctx.taskQueue.clear();
+                if (ctx.activeTask != null && !ctx.activeTask.isTerminal()
+                    && ctx.activeTask.priority() < PRIO_OWNER_COMMAND) {
+                    ctx.activeTask = ctx.activeTask.withState(
+                        TaskState.CANCELLED, "dimension changed", "dimension changed to " + newDimId, ctx.lastCycleTick, false);
+                    ctx.activeAuth = null;
+                    ctx.interruptedTasks++;
+                }
+            }
+            ctx.dimensionId = newDimId;
+        }
+    }
+
+    /**
+     * Restores entity context after death/respawn, preserving persistent memory in ZainSavedData
+     * and revalidating any paused BuildPlan or owner task.
+     */
+    public static void onEntityRespawn(ZainEntity zain, ServerLevel sl, ZainSavedData data) {
+        if (zain == null || sl == null || data == null) return;
+        UUID entityId = zain.getUUID();
+        String dimId = sl.dimension().location().toString();
+        String srvKey = sl.getServer() != null ? Integer.toHexString(System.identityHashCode(sl.getServer())) : "local";
+        BrainContext ctx = context(entityId);
+        synchronized (ctx) {
+            ctx.serverKey = srvKey;
+            ctx.dimensionId = dimId;
+            ctx.activeAuth = null;
+            ctx.activeTask = null;
+            ctx.taskQueue.clear();
+            ctx.lastStage = PipelineStage.WORLD_OBSERVATION;
+            ctx.lastDecisionReason = "respawned & revalidated";
+        }
+        ZainCognitiveEngine.ensureHydrated(data);
+        ZainCognitiveEngine.onDimensionChanged(entityId, dimId);
+        // Revalidate active BuildPlan before allowing resumption
+        BuildPlan plan = data.getActiveBuildPlan();
+        if (plan != null && plan.isApproved() && !plan.isComplete()) {
+            if (dimId.equals(plan.getDimensionId()) && sl.hasChunkAt(plan.getOrigin())) {
+                enqueueTaskWithPolicy(ctx, newTask(
+                    entityId, srvKey, dimId,
+                    "build:" + plan.getName().toLowerCase().replace(' ', '_'),
+                    "Resume build: " + plan.getName(),
+                    TaskSource.ACTIVE_OWNER_TASK,
+                    ZainCognitiveEngine.ActionKind.BUILD_SHELTER,
+                    plan.getName(), 1, PRIO_ACTIVE_OWNER_TASK,
+                    "plan materials", "build", "resume approved build after respawn",
+                    "BuildPlan.isComplete()", "revalidated after respawn", sl.getGameTime(), 1200
+                ));
+            } else {
+                ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.OBSERVE,
+                    "build:replan", "Paused build in different/unloaded dimension after respawn");
+            }
+        }
+    }
+
+    public static UnifiedTask getActiveTask(UUID entityId) {
+        BrainContext ctx = CONTEXTS.get(entityId);
+        return ctx != null ? ctx.activeTask : null;
+    }
+
+    public static TaskAuthorization getActiveAuthorization(UUID entityId, long nowTick) {
+        BrainContext ctx = CONTEXTS.get(entityId);
+        if (ctx == null) return null;
+        synchronized (ctx) {
+            if (ctx.activeAuth != null && ctx.activeAuth.isExpired(nowTick)) {
+                ctx.activeAuth = null;
+            }
+            return ctx.activeAuth;
+        }
+    }
+
+    public static List<UnifiedTask> getQueuedTasks(UUID entityId) {
+        BrainContext ctx = CONTEXTS.get(entityId);
+        if (ctx == null) return List.of();
+        synchronized (ctx) {
+            return new ArrayList<>(ctx.taskQueue);
+        }
+    }
+
+    public static String getLastStageName(UUID entityId) {
+        BrainContext ctx = CONTEXTS.get(entityId);
+        if (ctx == null) return "IDLE";
+        synchronized (ctx) {
+            return ctx.lastStage != null ? ctx.lastStage.name() : "IDLE";
+        }
+    }
+
+    public static String getLastDecisionReason(UUID entityId) {
+        BrainContext ctx = CONTEXTS.get(entityId);
+        if (ctx == null) return "";
+        synchronized (ctx) {
+            return ctx.lastDecisionReason == null ? "" : ctx.lastDecisionReason;
+        }
+    }
+
+    public static String buildStatusLine(UUID entityId) {
+        BrainContext ctx = CONTEXTS.get(entityId);
+        if (ctx == null) return "UnifiedBrain[idle]";
+        synchronized (ctx) {
+            String act = ctx.activeTask == null
+                ? "none"
+                : (ctx.activeTask.goalKey() + ":" + ctx.activeTask.state().name() + "(P" + ctx.activeTask.priority() + ")");
+            String auth = ctx.activeAuth == null ? "none" : (ctx.activeAuth.executionOwner() + "#" + ctx.activeAuth.authToken());
+            List<ZainCognitiveEngine.StrategicPlanNode> plan = ZainCognitiveEngine.getStrategicPlan(entityId);
+            long doneNodes = plan.stream().filter(n -> n.status() == ZainCognitiveEngine.PlanNodeStatus.DONE).count();
+            ZainCognitiveEngine.SelfCorrectionState sc = ZainCognitiveEngine.getActiveCorrection(entityId);
+            String corrPart = (sc != null && sc.active()) ? (", corr=" + sc.alternativeGoalKey()) : "";
+            return String.format(
+                "UnifiedBrain[stage=%s, active=%s, auth=%s, queue=%d/%d, plan=%d/%d, done=%d, int=%d, fail=%d, rej=%d%s]",
+                ctx.lastStage.name(), act, auth, ctx.taskQueue.size(), MAX_TASK_QUEUE,
+                doneNodes, plan.size(),
+                ctx.completedTasks, ctx.interruptedTasks, ctx.failedTasks, ctx.rejectedExecutions, corrPart
+            );
+        }
+    }
+
+    // ---- Central Task Authorization & Movement Arbitration API (used by ALL specialists) ----
+
+    /**
+     * Requests centralized authorization to execute AND/OR control navigation for a specialist module.
+     * Enforces ONE active incompatible execution owner per Zain.
+     */
+    public static boolean authorizeExecution(
+        UUID entityId,
+        String moduleName,
+        int modulePriority,
+        String taskKey,
+        String targetLabel,
+        String expectedOutcome,
+        long nowTick,
+        int timeoutTicks
+    ) {
+        if (entityId == null || moduleName == null || moduleName.isBlank()) return false;
+        BrainContext ctx = context(entityId);
+        synchronized (ctx) {
+            TaskAuthorization cur = ctx.activeAuth;
+            if (cur != null && !cur.isExpired(nowTick)) {
+                if (cur.executionOwner().equals(moduleName)) {
+                    // Renew existing authorization for the same owner
+                    ctx.activeAuth = new TaskAuthorization(
+                        cur.authToken(), cur.taskId(), entityId, ctx.dimensionId, moduleName,
+                        Math.max(modulePriority, cur.priority()), nowTick, timeoutTicks,
+                        taskKey == null ? cur.taskKey() : taskKey,
+                        expectedOutcome == null ? cur.expectedOutcome() : expectedOutcome
+                    );
+                    ZainCognitiveEngine.requestActionLease(entityId, moduleName, modulePriority, taskKey, targetLabel, expectedOutcome, nowTick, timeoutTicks);
+                    return true;
+                }
+                if (modulePriority < cur.priority()) {
+                    ctx.rejectedExecutions++;
+                    return false;
+                }
+                // Higher priority interrupts previous execution owner
+                ctx.interruptedTasks++;
+                ZainCognitiveEngine.releaseActionLease(entityId, cur.executionOwner(), nowTick, "preempted by " + moduleName);
+            }
+            long taskId = (ctx.activeTask != null && !ctx.activeTask.isTerminal())
+                ? ctx.activeTask.seqId() : UNIFIED_TASK_SEQ.getAndIncrement();
+            long token = AUTH_TOKEN_SEQ.getAndIncrement();
+            ctx.activeAuth = new TaskAuthorization(
+                token, taskId, entityId, ctx.dimensionId, moduleName,
+                modulePriority, nowTick, timeoutTicks,
+                taskKey == null ? moduleName : taskKey,
+                expectedOutcome == null ? "" : expectedOutcome
+            );
+            ZainCognitiveEngine.requestActionLease(entityId, moduleName, modulePriority, taskKey, targetLabel, expectedOutcome, nowTick, timeoutTicks);
+            return true;
+        }
+    }
+
+    /**
+     * Checks whether the specialist module is allowed to execute right now (not blocked by a higher-priority owner).
+     */
+    public static boolean isAuthorizedFor(UUID entityId, String moduleName, int modulePriority, long nowTick) {
+        if (entityId == null || moduleName == null) return false;
+        BrainContext ctx = context(entityId);
+        synchronized (ctx) {
+            TaskAuthorization cur = ctx.activeAuth;
+            if (cur != null && !cur.isExpired(nowTick)) {
+                if (cur.executionOwner().equals(moduleName)) return true;
+                if (cur.priority() > modulePriority) return false;
+            }
+        }
+        return !ZainCognitiveEngine.isLeaseHeldByHigherPriority(entityId, moduleName, modulePriority, nowTick);
+    }
+
+    /**
+     * Central movement arbitration check — prevents conflicting navigation between goals.
+     */
+    public static boolean isNavigationAuthorized(UUID entityId, String moduleName, int modulePriority, long nowTick) {
+        return isAuthorizedFor(entityId, moduleName, modulePriority, nowTick);
+    }
+
+    /**
+     * Releases execution and navigation authorization for a module.
+     */
+    public static void releaseExecution(UUID entityId, String moduleName, long nowTick, String reason) {
+        if (entityId == null) return;
+        BrainContext ctx = CONTEXTS.get(entityId);
+        if (ctx != null) {
+            synchronized (ctx) {
+                TaskAuthorization cur = ctx.activeAuth;
+                if (cur != null && (moduleName == null || cur.executionOwner().equals(moduleName) || cur.isExpired(nowTick))) {
+                    ctx.activeAuth = null;
+                }
+            }
+        }
+        ZainCognitiveEngine.releaseActionLease(entityId, moduleName, nowTick, reason);
+    }
+
+    /**
+     * Explicit report when the thin Goal adapter is stopped by Minecraft's GoalSelector.
+     */
+    public static void onBrainGoalStopped(UUID entityId, long nowTick, String reason) {
+        if (entityId == null) return;
+        BrainContext ctx = CONTEXTS.get(entityId);
+        if (ctx == null) return;
+        synchronized (ctx) {
+            if (ctx.activeAuth != null && "autonomous".equals(ctx.activeAuth.executionOwner())) {
+                ctx.activeAuth = null;
+            }
+            if (ctx.activeTask != null && !ctx.activeTask.isTerminal()
+                && ctx.activeTask.priority() < PRIO_OWNER_COMMAND) {
+                ctx.activeTask = ctx.activeTask.withState(TaskState.PAUSED, reason, reason, nowTick, false);
+            }
+        }
+        ZainCognitiveEngine.releaseActionLease(entityId, "autonomous", nowTick, reason);
+    }
+
+    // ---- Entry Points: Owner Commands, Mode Changes & Planner Proposals ----
+
+    /**
+     * Authoritative entry point for explicit owner commands (P90).
+     * Never silently dropped by queue overflow.
+     */
+    public static UnifiedTask submitOwnerCommand(
+        ZainEntity zain,
+        ServerLevel sl,
+        ZainSavedData data,
+        String commandKey,
+        String label,
+        ZainCognitiveEngine.ActionKind kind,
+        String targetParam,
+        int count,
+        String reason
+    ) {
+        UUID entityId = zain.getUUID();
+        long nowTick = sl.getGameTime();
+        String dimId = sl.dimension().location().toString();
+        String srvKey = serverKeyOf(sl);
+        BrainContext ctx = context(entityId);
+
+        UnifiedTask cmdTask = newTask(
+            entityId, srvKey, dimId, commandKey, label,
+            TaskSource.OWNER_COMMAND, kind, targetParam, count, PRIO_OWNER_COMMAND,
+            "", "owner", label, "owner command verified", reason, nowTick, 1200
+        );
+        synchronized (ctx) {
+            if (ctx.activeTask != null && !ctx.activeTask.isTerminal()
+                && ctx.activeTask.priority() < PRIO_OWNER_COMMAND) {
+                interruptActiveTask(ctx, zain, "Preempted by owner command: " + label, nowTick, false);
+            }
+            enqueueTaskWithPolicy(ctx, cmdTask);
+            ctx.activeTask = cmdTask.withAuth("owner", AUTH_TOKEN_SEQ.getAndIncrement(), nowTick, 1200);
+            ctx.activeAuth = new TaskAuthorization(
+                ctx.activeTask.authToken(), ctx.activeTask.seqId(), entityId, dimId,
+                "owner", PRIO_OWNER_COMMAND, nowTick, 1200, commandKey, label
+            );
+            ctx.lastStage = PipelineStage.TASK_AUTHORIZATION;
+            ctx.lastDecisionReason = "owner command: " + label;
+        }
+        ZainCognitiveEngine.requestActionLease(entityId, "owner", PRIO_OWNER_COMMAND, commandKey, targetParam, label, nowTick, 1200);
+        ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.PRIORITIZE, commandKey, "Owner command: " + label);
+        return cmdTask;
+    }
+
+    public static void handleOwnerPause(ZainEntity zain, ServerLevel sl, ZainSavedData data, String reason) {
+        if (data != null) {
+            ZainBrainCore.pauseActiveTask(data, reason);
+            data.setAutonomyPaused(true);
+        }
+        if (zain != null && sl != null) {
+            UUID entityId = zain.getUUID();
+            long nowTick = sl.getGameTime();
+            BrainContext ctx = context(entityId);
+            synchronized (ctx) {
+                interruptActiveTask(ctx, zain, reason, nowTick, false);
+                ctx.lastDecisionReason = "paused by owner";
+            }
+            zain.setAutonomousTaskActive(false);
+            zain.getNavigation().stop();
+            ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.OBSERVE, "brain:paused", reason);
+        }
+    }
+
+    public static void handleOwnerResume(ZainEntity zain, ServerLevel sl, ZainSavedData data, ServerPlayer owner) {
+        if (data != null) {
+            data.setAutonomyPaused(false);
+        }
+        if (zain != null && sl != null) {
+            BrainContext ctx = context(zain.getUUID());
+            synchronized (ctx) {
+                ctx.lastDecisionReason = "resumed by owner";
+            }
+            ZainDecisionCycle.recordDecision(zain.getUUID(), data, ZainDecisionCycle.Phase.OBSERVE, "brain:resume", "Autonomy resumed by owner");
+            runCycle(zain, sl, data, owner);
+        }
+    }
+
+    public static void handleOwnerModeChange(ZainEntity zain, ServerLevel sl, ZainSavedData data, boolean returnToFollow, String reason) {
+        if (zain == null || sl == null) return;
+        UUID entityId = zain.getUUID();
+        long nowTick = sl.getGameTime();
+        BrainContext ctx = context(entityId);
+        synchronized (ctx) {
+            interruptActiveTask(ctx, zain, reason, nowTick, true);
+            ctx.taskQueue.clear();
+            ctx.lastDecisionReason = reason;
+        }
+        zain.setAutonomousTaskActive(false);
+        zain.getNavigation().stop();
+        if (returnToFollow) {
+            zain.setZainState(ZainState.FOLLOW);
+            zain.markOwnerCommandActive(600L);
+        } else {
+            zain.setZainState(ZainState.FOLLOW);
+        }
+    }
+
+    /**
+     * Authoritative entry point for ZainIndependentPlanner proposals.
+     * The planner NEVER directly executes gameplay actions — it only submits validated proposals here.
+     */
+    public static boolean submitPlannerProposal(
+        ZainEntity zain,
+        ServerLevel sl,
+        ZainSavedData data,
+        ServerPlayer owner,
+        ZainIndependentPlanner.PlanProposal proposal
+    ) {
+        if (zain == null || sl == null || data == null || proposal == null) return false;
+        UUID entityId = zain.getUUID();
+        long nowTick = sl.getGameTime();
+        if (proposal.needsRevision()) {
+            ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.OBSERVE,
+                "planner:revise", proposal.revisionReason());
+        }
+        if (proposal.step() != null && proposal.dependenciesMet()) {
+            BrainContext ctx = context(entityId);
+            String dimId = sl.dimension().location().toString();
+            String srvKey = serverKeyOf(sl);
+            UnifiedTask candidate = toUnifiedTask(entityId, srvKey, dimId, proposal, nowTick);
+            synchronized (ctx) {
+                enqueueTaskWithPolicy(ctx, candidate);
+            }
+        }
+        CycleResult res = runCycle(zain, sl, data, owner);
+        return res.dispatched() || getActiveTask(entityId) != null;
+    }
+
+    // ---- Priority-Aware Bounded Queue Policy (MAX_TASK_QUEUE = 12) ----
+
+    private static boolean enqueueTaskWithPolicy(BrainContext ctx, UnifiedTask incoming) {
+        // Avoid duplicating an identical queued goalKey
+        for (UnifiedTask t : ctx.taskQueue) {
+            if (t.goalKey().equals(incoming.goalKey()) && !t.isTerminal()) {
+                return true;
+            }
+        }
+        if (ctx.taskQueue.size() < MAX_TASK_QUEUE) {
+            ctx.taskQueue.addLast(incoming);
+            return true;
+        }
+        // Queue full: evict lowest-priority task if incoming is higher priority or critical
+        UnifiedTask lowest = null;
+        for (UnifiedTask t : ctx.taskQueue) {
+            if (lowest == null || t.priority() < lowest.priority()) {
+                lowest = t;
+            }
+        }
+        boolean mustAdmit = incoming.source() == TaskSource.EMERGENCY_SURVIVAL
+            || incoming.source() == TaskSource.OWNER_COMMAND;
+        if (lowest != null && (mustAdmit || incoming.priority() > lowest.priority())) {
+            ctx.taskQueue.remove(lowest);
+            ctx.droppedLowPriorityTasks++;
+            ctx.taskQueue.addLast(incoming);
+            return true;
+        }
+        ctx.droppedLowPriorityTasks++;
+        return false;
+    }
+
+    // ---- Authoritative 11-Stage Decision & Execution Pipeline ----
+
+    public static CycleResult runCycle(ZainEntity zain, ServerLevel sl, ZainSavedData data, ServerPlayer owner) {
+        UUID entityId = zain.getUUID();
+        long gameTime = sl.getGameTime();
+        String dimId = sl.dimension().location().toString();
+        String srvKey = serverKeyOf(sl);
+        boolean isIndependent = data.isIndependentMode();
+        BrainContext ctx = context(entityId);
+
+        synchronized (ctx) {
+            ctx.lastCycleTick = gameTime;
+            if (!ctx.serverKey.isEmpty() && !ctx.serverKey.equals(srvKey)) {
+                ctx.taskQueue.clear();
+                ctx.activeTask = null;
+                ctx.activeAuth = null;
+            }
+            ctx.serverKey = srvKey;
+            if (ctx.dimensionId.isEmpty() || !ctx.dimensionId.equals(dimId)) {
+                onDimensionChanged(entityId, dimId);
+            }
+            // Expire timed-out active task cleanly
+            if (ctx.activeTask != null && !ctx.activeTask.isTerminal() && ctx.activeTask.isExpired(gameTime)) {
+                interruptActiveTask(ctx, zain, "task timed out (" + ctx.activeTask.goalKey() + ")", gameTime, false);
+            }
+        }
+
+        // STAGE 1: WORLD_OBSERVATION
+        setStage(ctx, PipelineStage.WORLD_OBSERVATION);
+        if (ZainBrainCore.isAutonomyPaused(data)) {
+            interruptActiveTask(ctx, zain, "All autonomous activities paused by owner", gameTime, true);
+            ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.OBSERVE, "brain:paused",
+                "All autonomous activities paused by owner");
+            return finish(ctx, PipelineStage.WORLD_OBSERVATION, "paused by owner", false);
+        }
+        if (data.getBehaviourMode() == ZainBehaviourMode.COMPANION
+            || data.getBehaviourMode() == ZainBehaviourMode.STAY) {
+            interruptActiveTask(ctx, zain, "Respecting " + data.getBehaviourMode().getLabel(), gameTime, true);
+            ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.OBSERVE,
+                "mode:" + data.getBehaviourMode().name(), "Respecting " + data.getBehaviourMode().getLabel());
+            return finish(ctx, PipelineStage.WORLD_OBSERVATION, "mode=" + data.getBehaviourMode().name(), false);
+        }
+        if (zain.hasPendingChestTask() || zain.isDeliverToOwnerAfterMine() || zain.getForcedCombatTarget() != null) {
+            setActiveExternalTask(ctx, entityId, srvKey, dimId, "owner:command_task", "Owner-requested action",
+                TaskSource.OWNER_COMMAND, PRIO_OWNER_COMMAND, "owner", gameTime, 600);
+            return finish(ctx, PipelineStage.WORLD_OBSERVATION, "owner task active", false);
+        }
+        if (zain.isOwnerCommandActive(gameTime)) {
+            setActiveExternalTask(ctx, entityId, srvKey, dimId, "owner:command_hold", "Following owner command",
+                TaskSource.OWNER_COMMAND, PRIO_OWNER_COMMAND, "owner", gameTime, 600);
+            return finish(ctx, PipelineStage.WORLD_OBSERVATION, "owner command cooldown active", false);
+        }
+        if (zain.getZainState() == ZainState.STAY || zain.getZainState() == ZainState.RETURN_TO_PLAYER) {
+            setActiveExternalTask(ctx, entityId, srvKey, dimId,
+                "owner:" + zain.getZainState().name().toLowerCase(),
+                zain.getZainState().name(), TaskSource.OWNER_COMMAND, PRIO_OWNER_COMMAND, "owner", gameTime, 600);
+            return finish(ctx, PipelineStage.WORLD_OBSERVATION, "state=" + zain.getZainState().name(), false);
+        }
+
+        long worldDay = ZainCampaignManager.getWorldDay(sl);
+        if (ZainConfig.COMMON.enableDay1000Report.get() && worldDay >= 1000L && !data.isDay1000ReportSent() && owner != null) {
+            data.setDay1000ReportSent(true);
+            String report = ZainCampaignManager.buildDay1000Report(zain, sl, data);
+            zain.sendChatToOwner(report, ZainMood.PROUD, data.getLanguagePreference());
+        }
+
+        // STAGE 2: PERCEPTION (verify active task first)
+        setStage(ctx, PipelineStage.PERCEPTION);
+        ZainCognitiveEngine.verifyPendingAction(zain, sl, data, owner);
+        syncVerificationToActiveTask(ctx, entityId, gameTime);
+
+        // STAGE 3: SITUATION_ANALYSIS (advisory routine scorer + BrainCore memory/journal sync)
+        setStage(ctx, PipelineStage.SITUATION_ANALYSIS);
+        ZainRoutineScheduler.ScheduleDecision routine = ZainRoutineScheduler.evaluateBestActivity(zain, sl, data, owner);
+        ZainCognitiveEngine.setRoutineContextHint(entityId, routine.activity().name(), routine.reason());
+        ZainBrainCore.BrainSnapshot brainSnap = ZainBrainCore.evaluateCycle(zain, sl, data, owner);
+        synchronized (ctx) {
+            ctx.lastRoutineHint = routine.activity().name() + ": " + routine.reason();
+            ctx.lastShortageSummary = brainSnap.shortageSummary();
+            ctx.lastTeamSummary = brainSnap.teamSummary();
+        }
+
+        // STAGE 4: MEMORY_RETRIEVAL
+        setStage(ctx, PipelineStage.MEMORY_RETRIEVAL);
+        ZainCognitiveEngine.CandidateGoal cogTop = ZainCognitiveEngine.think(zain, sl, data, owner);
+
+        // STAGE 5: GOAL_EVALUATION (emergencies, specialist lease yield, owner assist, active build)
+        setStage(ctx, PipelineStage.GOAL_EVALUATION);
+        if (zain.isOnFire() || zain.isInLava() || (zain.isInWater() && zain.getAirSupply() < 80)) {
+            interruptActiveTask(ctx, zain, "emergency hazard detected", gameTime, false);
+            setActiveExternalTask(ctx, entityId, srvKey, dimId, "survive:hazard", "Immediate hazard escape",
+                TaskSource.EMERGENCY_SURVIVAL, PRIO_EMERGENCY_SURVIVAL, "survive", gameTime, 200);
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "emergency hazard", false);
+        }
+        if (zain.getTarget() != null && zain.getTarget().isAlive()) {
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "live combat target", false);
+        }
+        if (zain.getHealth() < zain.getMaxHealth() * 0.35f) {
+            ZainInventoryManager.equipEmergencyTotemOffhand(zain);
+            interruptActiveTask(ctx, zain, "low HP recovery", gameTime, false);
+            setActiveExternalTask(ctx, entityId, srvKey, dimId, "survive:low_hp", "Recover health",
+                TaskSource.EMERGENCY_SURVIVAL, PRIO_EMERGENCY_SURVIVAL, "survive", gameTime, 240);
+            data.setActiveGoal("survive", "recover_health");
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "low health recovery", false);
+        }
+        ZainInventoryManager.equipBestArmor(zain);
+
+        if (ZainConfig.COMMON.enableCombatAssistance.get()
+            && owner != null && owner.isAlive() && owner.getHealth() < 8.0f && zain.distanceTo(owner) < 28.0f) {
+            if (zain.isAutonomousTaskActive() || zain.getZainState() == ZainState.EXPLORE) {
+                interruptActiveTask(ctx, zain, "Owner low HP — urgent assistance", gameTime, false);
+                ZainBrainCore.pauseActiveTask(data, "Owner low HP — urgent assistance");
+                zain.setAutonomousTaskActive(false);
+                zain.setZainState(ZainState.FOLLOW);
+                zain.setCurrentTask("Covering injured owner");
+                ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.PRIORITIZE,
+                    "assist:owner_low_hp", "Owner HP low — pausing chores to protect teammate");
+            }
+            setActiveExternalTask(ctx, entityId, srvKey, dimId, "assist:owner_low_hp", "Covering injured owner",
+                TaskSource.OWNER_ASSIST, PRIO_OWNER_ASSIST, "combat", gameTime, 240);
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "owner low HP assist", false);
+        }
+
+        if (ZainCognitiveEngine.isLeaseHeldByOther(entityId, "autonomous", gameTime)) {
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "yielded to authorized specialist", false);
+        }
+
+        ZainCognitiveEngine.SituationalContext sit = ZainCognitiveEngine.getLastSituation(entityId);
+        if (sit != null && sit.shouldHoldPosition() && !isIndependent && data.getActiveBuildPlan() == null) {
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "holding position safely", false);
+        }
+        if (!isIndependent && owner != null && !ZainConfig.COMMON.independentAwayFromOwner.get()
+            && zain.distanceTo(owner) > 28.0f) {
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "owner out of autonomous range", false);
+        }
+
+        BuildPlan activePlan = data.getActiveBuildPlan();
+        if (activePlan != null && activePlan.isApproved() && !activePlan.isComplete()) {
+            setActiveExternalTask(ctx, entityId, srvKey, dimId,
+                "build:" + activePlan.getName().toLowerCase().replace(' ', '_'),
+                activePlan.getName(), TaskSource.ACTIVE_OWNER_TASK, PRIO_ACTIVE_OWNER_TASK, "build", gameTime, 1200);
+            data.setActiveGoal("build", activePlan.getName());
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "active approved BuildPlan", false);
+        }
+        ZainState curState = zain.getZainState();
+        if ((curState == ZainState.MINE || curState == ZainState.CRAFT || curState == ZainState.FARM || curState == ZainState.BUILD)
+            && !zain.isAutonomousTaskActive()) {
+            setActiveExternalTask(ctx, entityId, srvKey, dimId,
+                "owner:" + curState.name().toLowerCase(), "Owner " + curState.name(),
+                TaskSource.ACTIVE_OWNER_TASK, PRIO_ACTIVE_OWNER_TASK, curState.name().toLowerCase(), gameTime, 800);
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "owner explicit task running", false);
+        }
+        if (zain.isAutonomousTaskActive()
+            && (curState == ZainState.MINE || curState == ZainState.CRAFT || curState == ZainState.BUILD || curState == ZainState.FARM)) {
+            return finish(ctx, PipelineStage.GOAL_EVALUATION, "autonomous specialist executing", false);
+        }
+
+        // STAGE 6: PLAN_GENERATION (pure proposals from ZainIndependentPlanner)
+        setStage(ctx, PipelineStage.PLAN_GENERATION);
+        if (isIndependent) {
+            List<ZainIndependentPlanner.PlanStep> planSteps = ZainIndependentPlanner.buildPlan(zain, sl, data, gameTime);
+            List<String> stepLabels = new ArrayList<>();
+            synchronized (ctx) {
+                // Keep emergency & owner commands in queue when refreshing planner proposals
+                ctx.taskQueue.removeIf(t -> t.source() == TaskSource.PLANNER_PROPOSAL);
+                for (ZainIndependentPlanner.PlanStep s : planSteps) {
+                    if (stepLabels.size() < 6) stepLabels.add(s.label());
+                    ZainIndependentPlanner.PlanProposal prop = ZainIndependentPlanner.wrapStepAsProposal(s, zain, sl, data, gameTime);
+                    if (prop.dependenciesMet()) {
+                        enqueueTaskWithPolicy(ctx, toUnifiedTask(entityId, srvKey, dimId, prop, gameTime));
+                    }
+                }
+            }
+            data.setIndependentPlanSteps(stepLabels);
+            ZainIndependentPlanner.maybeRefreshAiStrategicNote(zain, sl, data, stepLabels);
+        } else if (cogTop != null) {
+            ZainIndependentPlanner.maybeRefreshAiStrategicNote(zain, sl, data, List.of(cogTop.label()));
+        }
+
+        // STAGE 7 & 8: PRIORITY_SELECTION -> TASK_AUTHORIZATION -> TASK_EXECUTION
+        setStage(ctx, PipelineStage.PRIORITY_SELECTION);
+        // Self-correction: if the active/top ordinary goal recently stalled, pivot cleanly to the diagnosed alternative
+        ZainCognitiveEngine.SelfCorrectionState activeCorr = ZainCognitiveEngine.getActiveCorrection(entityId);
+        if (activeCorr != null && activeCorr.active()
+            && cogTop != null && cogTop.goalKey().equals(activeCorr.stalledGoalKey())
+            && cogTop.kind() != ZainCognitiveEngine.ActionKind.EMERGENCY_SURVIVAL
+            && cogTop.kind() != ZainCognitiveEngine.ActionKind.ASSIST_OWNER) {
+            ZainCognitiveEngine.PerceptionSnapshot pSnap = ZainCognitiveEngine.getLastPerception(entityId);
+            ZainCognitiveEngine.SelfState sSnap = ZainCognitiveEngine.getLastSelfState(entityId);
+            if (pSnap != null && sSnap != null) {
+                for (ZainCognitiveEngine.CandidateGoal cand : ZainCognitiveEngine.generateCandidates(zain, sl, data, pSnap, sSnap, owner)) {
+                    if (cand.goalKey().equals(activeCorr.alternativeGoalKey()) && cand.feasible()
+                        && cand.kind() != ZainCognitiveEngine.ActionKind.NONE) {
+                        cogTop = cand;
+                        break;
+                    }
+                }
+            }
+        }
+        double cogThreshold = isIndependent ? 45.0D : 55.0D;
+        if (cogTop != null && cogTop.feasible() && cogTop.utilityScore() >= cogThreshold) {
+            int prio = priorityForCognitiveKind(cogTop.kind());
+            if (canStartTask(ctx, cogTop.goalKey(), prio, gameTime)) {
+                setStage(ctx, PipelineStage.TASK_AUTHORIZATION);
+                if (executeCognitiveGoal(ctx, zain, sl, data, owner, cogTop, prio, srvKey, dimId, gameTime)) {
+                    setStage(ctx, PipelineStage.MEMORY_UPDATE);
+                    ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.EXECUTE, cogTop.goalKey(), cogTop.label());
+                    return finish(ctx, PipelineStage.MEMORY_UPDATE, "authorized cognitive goal " + cogTop.goalKey(), true);
+                }
+            }
+        }
+
+        if (isIndependent) {
+            UnifiedTask nextStep = pollNextRunnableQueuedStep(ctx, data, gameTime);
+            if (nextStep != null && canStartTask(ctx, nextStep.goalKey(), nextStep.priority(), gameTime)) {
+                if (curState == ZainState.EXPLORE && zain.isAutonomousTaskActive()
+                    && nextStep.actionKind() == ZainCognitiveEngine.ActionKind.EXPLORE) {
+                    return finish(ctx, PipelineStage.PRIORITY_SELECTION, "already exploring", false);
+                }
+                setStage(ctx, PipelineStage.TASK_AUTHORIZATION);
+                recordIndependentStepCompletionIfVerified(entityId, data, nextStep.label());
+                data.setIndependentCurrentStep(nextStep.label());
+                data.setActiveGoal(nextStep.goalKey(), nextStep.label());
+                if (executeQueuedTask(ctx, zain, sl, data, owner, nextStep, gameTime)) {
+                    setStage(ctx, PipelineStage.MEMORY_UPDATE);
+                    ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.EXECUTE,
+                        nextStep.goalKey(), "[Plan] " + nextStep.label());
+                    return finish(ctx, PipelineStage.MEMORY_UPDATE, "authorized queued plan " + nextStep.goalKey(), true);
+                }
+            }
+        }
+
+        ZainTeamworkCoordinator.TeamworkSignal team = ZainTeamworkCoordinator.evaluateOwnerActivity(zain, sl, owner);
+        if (ZainConfig.COMMON.enableCombatAssistance.get()
+            && team.activity() == ZainTeamworkCoordinator.OwnerActivity.COMBAT_DANGER) {
+            if (zain.isAutonomousTaskActive() || curState == ZainState.EXPLORE) {
+                interruptActiveTask(ctx, zain, "Threat detected near owner", gameTime, false);
+                zain.setAutonomousTaskActive(false);
+                zain.setZainState(ZainState.FOLLOW);
+                zain.setCurrentTask("Backing up owner in danger");
+                ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.PRIORITIZE,
+                    "assist:combat", "Threat detected near owner — switching to backup");
+            }
+            return finish(ctx, PipelineStage.PRIORITY_SELECTION, "team combat backup", false);
+        }
+        handleTeamworkCooperation(zain, sl, data, owner, team, gameTime);
+
+        setStage(ctx, PipelineStage.TASK_EXECUTION);
+        if (runSurvivalAndProgressionFallback(ctx, zain, sl, data, owner, brainSnap, routine, worldDay, srvKey, dimId, gameTime)) {
+            setStage(ctx, PipelineStage.MEMORY_UPDATE);
+            return finish(ctx, PipelineStage.MEMORY_UPDATE, "authorized survival fallback", true);
+        }
+
+        synchronized (ctx) {
+            ctx.idleExploreTicks++;
+            if (ctx.idleExploreTicks >= 4 && curState == ZainState.FOLLOW
+                && (owner == null || zain.distanceTo(owner) < 18.0f)) {
+                ctx.idleExploreTicks = 0;
+                data.recordRoutineCompleted("EXPLORATION", gameTime);
+                data.setActiveGoal("explore", "scout_resources");
+                UnifiedTask exploreTask = newTask(
+                    entityId, srvKey, dimId, "explore:scout", "Scout resources & caves",
+                    TaskSource.ROUTINE_EXPLORE, ZainCognitiveEngine.ActionKind.EXPLORE, "scout", 1,
+                    PRIO_ROUTINE_EXPLORE, "", "explore", "discover new biome/cave/structure/ore",
+                    "recordDiscovery()", "idle exploration", gameTime, 600
+                );
+                authorizeAndActivate(ctx, exploreTask, "autonomous", 40, gameTime, 600);
+                ZainCognitiveEngine.CandidateGoal synthetic = new ZainCognitiveEngine.CandidateGoal(
+                    "explore:scout", "Scout resources & caves", ZainCognitiveEngine.ActionKind.EXPLORE, "scout", 1,
+                    0, 0, 0, 0, 0, 40.0D, true, false, "idle exploration", ""
+                );
+                ZainCognitiveEngine.beginTaskVerification(zain, sl, data, synthetic);
+                zain.setAutonomousTaskActive(true);
+                zain.setZainState(ZainState.EXPLORE);
+                zain.setCurrentTask("Autonomous: scouting resources & caves");
+                setStage(ctx, PipelineStage.MEMORY_UPDATE);
+                return finish(ctx, PipelineStage.MEMORY_UPDATE, "authorized idle exploration", true);
+            }
+        }
+        return finish(ctx, PipelineStage.RESULT_VERIFICATION, "no action needed", false);
+    }
+
+    // ---- Internal Authorization, Interruption & Task Helpers ----
+
+    private static UnifiedTask newTask(
+        UUID entityId, String srvKey, String dimId, String goalKey, String label,
+        TaskSource source, ZainCognitiveEngine.ActionKind kind, String targetParam, int count,
+        int priority, String reqResources, String execOwner, String expectedOutcome,
+        String verificationReq, String reason, long nowTick, int timeoutTicks
+    ) {
+        return new UnifiedTask(
+            UNIFIED_TASK_SEQ.getAndIncrement(), 0L, entityId, srvKey, dimId, goalKey, label,
+            source, kind, targetParam, count, priority, TaskState.QUEUED,
+            reqResources == null ? "" : reqResources,
+            execOwner == null ? "autonomous" : execOwner,
+            expectedOutcome == null ? label : expectedOutcome,
+            verificationReq == null ? "task-specific verification" : verificationReq,
+            reason == null ? label : reason,
+            "queued", "", 0, DEFAULT_MAX_RETRIES, nowTick, timeoutTicks, nowTick, false
+        );
+    }
+
+    private static void authorizeAndActivate(
+        BrainContext ctx, UnifiedTask task, String execOwner, int leasePriority, long nowTick, int timeoutTicks
+    ) {
+        long token = AUTH_TOKEN_SEQ.getAndIncrement();
+        UnifiedTask authTask = task.withAuth(execOwner, token, nowTick, timeoutTicks);
+        ctx.activeTask = authTask;
+        ctx.activeAuth = new TaskAuthorization(
+            token, authTask.seqId(), task.ownerEntityId(), task.dimensionId(),
+            execOwner, Math.max(task.priority(), leasePriority), nowTick, timeoutTicks,
+            task.goalKey(), task.expectedOutcome()
+        );
+        ZainCognitiveEngine.requestActionLease(
+            task.ownerEntityId(), execOwner, leasePriority,
+            task.goalKey(), task.targetParam(), task.expectedOutcome(), nowTick, timeoutTicks
+        );
+    }
+
+    private static boolean canStartTask(BrainContext ctx, String goalKey, int prio, long gameTime) {
+        synchronized (ctx) {
+            UnifiedTask cur = ctx.activeTask;
+            if (cur == null || cur.isTerminal()) return true;
+            if (cur.goalKey().equals(goalKey) && (gameTime - cur.updatedTick()) < 120L) return false;
+            if (prio > cur.priority()) {
+                ctx.interruptedTasks++;
+                return true;
+            }
+            return (gameTime - cur.updatedTick()) > 240L;
+        }
+    }
+
+    private static void setActiveExternalTask(
+        BrainContext ctx, UUID entityId, String srvKey, String dimId,
+        String goalKey, String label, TaskSource source, int prio,
+        String execOwner, long gameTime, int timeoutTicks
+    ) {
+        synchronized (ctx) {
+            if (ctx.activeTask != null && !ctx.activeTask.isTerminal() && ctx.activeTask.goalKey().equals(goalKey)) {
+                ctx.activeTask = ctx.activeTask.withState(TaskState.ACTIVE, label, null, gameTime, false);
+                return;
+            }
+            if (ctx.activeTask != null && !ctx.activeTask.isTerminal() && prio > ctx.activeTask.priority()) {
+                ctx.interruptedTasks++;
+            }
+            UnifiedTask ext = newTask(
+                entityId, srvKey, dimId, goalKey, label, source,
+                ZainCognitiveEngine.ActionKind.NONE, "", 0, prio, "",
+                execOwner, label, "external goal completion", label, gameTime, timeoutTicks
+            );
+            long token = AUTH_TOKEN_SEQ.getAndIncrement();
+            ctx.activeTask = ext.withAuth(execOwner, token, gameTime, timeoutTicks).withState(TaskState.ACTIVE, label, "", gameTime, false);
+        }
+    }
+
+    private static void interruptActiveTask(BrainContext ctx, ZainEntity zain, String reason, long gameTime, boolean cancel) {
+        String prevOwner = null;
+        synchronized (ctx) {
+            if (ctx.activeAuth != null) {
+                prevOwner = ctx.activeAuth.executionOwner();
+                ctx.activeAuth = null;
+            }
+            if (ctx.activeTask != null && !ctx.activeTask.isTerminal()) {
+                ctx.activeTask = ctx.activeTask.withState(
+                    cancel ? TaskState.CANCELLED : TaskState.PAUSED, reason, reason, gameTime, false);
+                ctx.interruptedTasks++;
+            }
+        }
+        ZainCognitiveEngine.releaseActionLease(ctx.entityId, prevOwner, gameTime, reason);
+        if (zain != null) {
+            zain.getNavigation().stop();
+        }
+    }
+
+    private static void syncVerificationToActiveTask(BrainContext ctx, UUID entityId, long gameTime) {
+        ZainCognitiveEngine.VerificationTarget vt = ZainCognitiveEngine.getActiveVerification(entityId);
+        synchronized (ctx) {
+            if (ctx.activeTask == null || ctx.activeTask.isTerminal()) return;
+            if (vt != null && vt.goalKey().equals(ctx.activeTask.goalKey())) {
+                TaskState st = switch (vt.phase()) {
+                    case COMPLETE -> TaskState.COMPLETED;
+                    case ABANDON -> TaskState.FAILED;
+                    case RETRY -> TaskState.PAUSED;
+                    case VERIFY, MONITOR -> TaskState.VERIFYING;
+                    default -> TaskState.ACTIVE;
+                };
+                ctx.activeTask = ctx.activeTask.withState(st, vt.progressNote(), vt.failureReason(), gameTime, st == TaskState.COMPLETED);
+                if (st == TaskState.COMPLETED) {
+                    ctx.completedTasks++;
+                    ctx.activeAuth = null;
+                } else if (st == TaskState.FAILED) {
+                    ctx.failedTasks++;
+                    ctx.activeAuth = null;
+                }
+            } else if (ZainCognitiveEngine.wasRecentlyVerifiedSuccess(entityId, ctx.activeTask.goalKey())) {
+                ctx.activeTask = ctx.activeTask.withState(TaskState.COMPLETED, "verified success", "", gameTime, true);
+                ctx.completedTasks++;
+                ctx.activeAuth = null;
+            }
+        }
+    }
+
+    private static UnifiedTask pollNextRunnableQueuedStep(BrainContext ctx, ZainSavedData data, long gameTime) {
+        synchronized (ctx) {
+            UnifiedTask best = null;
+            for (UnifiedTask t : ctx.taskQueue) {
+                if (ZainCognitiveEngine.isCoolingDown(data, t.goalKey(), gameTime)) continue;
+                if (best == null || t.priority() > best.priority()) {
+                    best = t;
+                }
+            }
+            return best;
+        }
+    }
+
+    private static UnifiedTask toUnifiedTask(
+        UUID entityId, String srvKey, String dimId, ZainIndependentPlanner.PlanProposal prop, long gameTime
+    ) {
+        ZainIndependentPlanner.PlanStep s = prop.step();
+        ZainCognitiveEngine.ActionKind ak = switch (s.kind()) {
+            case STORE -> ZainCognitiveEngine.ActionKind.DEPOSIT_STORAGE;
+            case CRAFT -> ZainCognitiveEngine.ActionKind.CRAFT;
+            case MINE -> ZainCognitiveEngine.ActionKind.MINE;
+            case FARM -> ZainCognitiveEngine.ActionKind.FARM;
+            case SHELTER -> ZainCognitiveEngine.ActionKind.BUILD_SHELTER;
+            case EXPLORE -> ZainCognitiveEngine.ActionKind.EXPLORE;
+            case WAIT -> ZainCognitiveEngine.ActionKind.NONE;
+        };
+        int prio = switch (s.kind()) {
+            case SHELTER -> PRIO_AUTONOMOUS_SURVIVAL + 8;
+            case STORE -> PRIO_AUTONOMOUS_SURVIVAL + 5;
+            case CRAFT, MINE, FARM -> PRIO_AUTONOMOUS_SURVIVAL;
+            case EXPLORE -> PRIO_ROUTINE_EXPLORE + 5;
+            case WAIT -> 10;
+        };
+        return newTask(
+            entityId, srvKey, dimId, s.goalKey(), s.label(),
+            TaskSource.PLANNER_PROPOSAL, ak, s.target(), s.batchCount(), prio,
+            prop.requiredResources(), execOwnerFor(ak), prop.expectedOutcome(),
+            "verify:" + s.goalKey(), prop.reason(), gameTime, DEFAULT_TIMEOUT_TICKS
+        );
+    }
+
+    private static String execOwnerFor(ZainCognitiveEngine.ActionKind kind) {
+        return switch (kind) {
+            case EMERGENCY_SURVIVAL -> "survive";
+            case ASSIST_OWNER -> "combat";
+            case DEPOSIT_STORAGE -> "smelt";
+            case GATHER_FOOD -> "food";
+            case FARM -> "farm";
+            case CRAFT -> "craft";
+            case MINE -> "mine";
+            case BUILD_SHELTER -> "build";
+            case EXPLORE -> "explore";
+            case RETURN_HOME_SAFE -> "autonomous";
+            case PROPOSE_APPROVAL, NONE -> "autonomous";
+        };
+    }
+
+    private static void recordIndependentStepCompletionIfVerified(UUID entityId, ZainSavedData data, String nextLabel) {
+        String prev = data.getIndependentCurrentStep();
+        if (prev.isEmpty() || prev.equals(nextLabel)) return;
+        String prevGoal = data.getActiveGoalKey();
+        if (!prevGoal.isEmpty() && ZainCognitiveEngine.wasRecentlyVerifiedSuccess(entityId, prevGoal)) {
+            data.recordIndependentStepCompleted(prev);
+        }
+    }
+
+    private static int priorityForCognitiveKind(ZainCognitiveEngine.ActionKind kind) {
+        return switch (kind) {
+            case EMERGENCY_SURVIVAL -> PRIO_EMERGENCY_SURVIVAL;
+            case ASSIST_OWNER -> PRIO_OWNER_ASSIST;
+            case BUILD_SHELTER -> PRIO_AUTONOMOUS_SURVIVAL + 8;
+            case DEPOSIT_STORAGE, GATHER_FOOD, FARM, RETURN_HOME_SAFE, CRAFT, MINE -> PRIO_AUTONOMOUS_SURVIVAL;
+            case EXPLORE, PROPOSE_APPROVAL, NONE -> PRIO_ROUTINE_EXPLORE;
+        };
+    }
+
+    private static String serverKeyOf(ServerLevel sl) {
+        return sl.getServer() != null ? Integer.toHexString(System.identityHashCode(sl.getServer())) : "local";
+    }
+
+    private static void setStage(BrainContext ctx, PipelineStage stage) {
+        synchronized (ctx) { ctx.lastStage = stage; }
+    }
+
+    private static CycleResult finish(BrainContext ctx, PipelineStage stage, String reason, boolean dispatched) {
+        synchronized (ctx) {
+            ctx.lastStage = stage;
+            ctx.lastDecisionReason = reason;
+            return new CycleResult(stage, ctx.activeTask, ctx.activeAuth, ctx.taskQueue.size(), reason, dispatched);
+        }
+    }
+
+    // ---- Stage 8: Single Authorized Task Dispatcher ----
+
+    private static boolean executeCognitiveGoal(
+        BrainContext ctx, ZainEntity zain, ServerLevel sl, ZainSavedData data, ServerPlayer owner,
+        ZainCognitiveEngine.CandidateGoal goal, int prio, String srvKey, String dimId, long gameTime
+    ) {
+        UUID entityId = zain.getUUID();
+        boolean started = false;
+        switch (goal.kind()) {
+            case EMERGENCY_SURVIVAL -> {
+                ZainInventoryManager.equipEmergencyTotemOffhand(zain);
+                ZainCognitiveEngine.releaseActionLease(entityId, "autonomous", gameTime, "yielding to survival/escape");
+                ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
+                data.setActiveGoal("survive", goal.reason());
+                zain.setCurrentTask("Cognitive: " + goal.label());
+                started = true;
+            }
+            case ASSIST_OWNER -> {
+                if (owner != null && owner.isAlive() && ZainConfig.COMMON.enableCombatAssistance.get()) {
+                    LivingEntity threat = ThreatEvaluator.findHighestPriorityThreat(zain, owner, 24.0);
+                    if (threat != null && threat.isAlive()) {
+                        ThreatEvaluator.CombatAccess acc = ThreatEvaluator.evaluateAccess(zain, threat, true);
+                        if (!acc.canEngage()) threat = null;
+                    }
+                    boolean ownerInjured = owner.getHealth() < 10.0f;
+                    if (threat == null && !ownerInjured) {
+                        releaseExecution(entityId, "autonomous", gameTime, "owner safe, no reachable threats");
+                        BuildPlan pausedPlan = data.getActiveBuildPlan();
+                        if (pausedPlan != null && pausedPlan.isApproved() && !pausedPlan.isComplete()
+                            && zain.getZainState() != ZainState.BUILD
+                            && (zain.getTarget() == null || !zain.getTarget().isAlive())) {
+                            zain.setZainState(ZainState.BUILD);
+                            zain.setCurrentTask("Resuming build: " + pausedPlan.getName());
+                        }
+                        return false;
+                    }
+                    authorizeExecution(entityId, "autonomous", 65, goal.goalKey(), "owner", "protect injured owner", gameTime, 160);
+                    ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
+                    ZainCognitiveEngine.beginAssistTracking(zain, gameTime);
+                    ZainBrainCore.pauseActiveTask(data, "Owner danger — urgent assistance");
+                    zain.setAutonomousTaskActive(false);
+                    zain.setZainState(ZainState.FOLLOW);
+                    if (threat != null) {
+                        zain.setTarget(threat);
+                        zain.setCurrentTask("Cognitive: defending owner from " + threat.getType().getDescription().getString());
+                    } else {
+                        zain.setCurrentTask("Cognitive: " + goal.label());
+                    }
+                    started = true;
+                }
+            }
+            case DEPOSIT_STORAGE -> {
+                BlockPos chest = ZainEconomyManager.findBestStorageForDeposit(zain, sl, 18);
+                if (chest != null) {
+                    authorizeExecution(entityId, "autonomous", 50, goal.goalKey(), chest.toShortString(), "deposit surplus", gameTime, 450);
+                    ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
+                    data.setActiveGoal("storage", "deposit_surplus");
+                    zain.requestDepositSurplusQuiet(chest);
+                    zain.setCurrentTask("Cognitive: " + goal.label());
+                    started = true;
+                } else if (ZainResourcePlanner.countAllWoodValue(zain.getBackpack()) >= 8
+                    && !ZainResourcePlanner.hasChestItem(zain.getBackpack())) {
+                    dispatchCraft(zain, sl, data, "chest", "craft:chest", "Cognitive: crafting chest for full backpack");
+                    started = true;
+                }
+            }
+            case GATHER_FOOD -> {
+                authorizeExecution(entityId, "autonomous", 45, goal.goalKey(), "food", "gather edible food", gameTime, 500);
+                ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
+                data.setActiveGoal("gather_food", goal.reason());
+                zain.setCurrentTask("Cognitive: " + goal.label());
+                started = true;
+            }
+            case FARM -> {
+                if (ZainTeamworkCoordinator.hasMatureCropNear(sl, zain.blockPosition(), 12)) {
+                    authorizeExecution(entityId, "autonomous", 45, goal.goalKey(), "crops", "harvest food", gameTime, 450);
+                    ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
+                    data.setActiveGoal("farm", goal.reason());
+                    zain.setAutonomousTaskActive(true);
+                    zain.setZainState(ZainState.FARM);
+                    zain.setCurrentTask("Cognitive: " + goal.label());
+                    zain.syncSnapshotToOwner();
+                    started = true;
+                }
+            }
+            case RETURN_HOME_SAFE -> {
+                BlockPos home = data.getHome(dimId);
+                if (home != null && sl.hasChunkAt(home) && zain.blockPosition().distSqr(home) > 196.0D
+                    && isNavigationAuthorized(entityId, "autonomous", 48, gameTime)) {
+                    authorizeExecution(entityId, "autonomous", 48, goal.goalKey(), home.toShortString(), "reach home base", gameTime, 600);
+                    ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
+                    data.setActiveGoal("return_home", home.toShortString());
+                    zain.getNavigation().moveTo(home.getX() + 0.5, home.getY(), home.getZ() + 0.5, 1.18D);
+                    zain.setCurrentTask("Cognitive: " + goal.label());
+                    started = true;
+                }
+            }
+            case CRAFT -> {
+                if (!goal.targetParam().isEmpty()) {
+                    dispatchCraft(zain, sl, data, goal.targetParam(), goal.goalKey(), "Cognitive: " + goal.label());
+                    started = true;
+                }
+            }
+            case MINE -> {
+                if (!goal.targetParam().isEmpty() && !isGoalExhausted(zain, data, goal.goalKey(), gameTime)) {
+                    dispatchMine(zain, data, sl, goal.targetParam(), goal.targetCount(), goal.goalKey(), "Cognitive: " + goal.label(), gameTime);
+                    started = true;
+                }
+            }
+            case EXPLORE -> {
+                if (zain.getZainState() == ZainState.EXPLORE && zain.isAutonomousTaskActive()) return true;
+                authorizeExecution(entityId, "autonomous", 40, goal.goalKey(), "scout", "discover new biome/cave/structure/ore", gameTime, 600);
+                ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
+                data.setActiveGoal("explore", goal.reason());
+                zain.setAutonomousTaskActive(true);
+                zain.setZainState(ZainState.EXPLORE);
+                zain.setCurrentTask("Cognitive: " + goal.label());
+                zain.syncSnapshotToOwner();
+                started = true;
+            }
+            case BUILD_SHELTER -> {
+                BlockPos existing = data.getActiveBuildPlan() != null && !data.getActiveBuildPlan().isComplete()
+                    ? data.getActiveBuildPlan().getOrigin() : null;
+                if (existing != null && data.getActiveBuildPlan().isApproved()) {
+                    authorizeExecution(entityId, "autonomous", 55, goal.goalKey(), existing.toShortString(), "complete shelter", gameTime, 1200);
+                    ZainCognitiveEngine.beginTaskVerification(zain, sl, data, goal);
+                    zain.setAutonomousTaskActive(true);
+                    zain.setZainState(ZainState.BUILD);
+                    zain.setCurrentTask("Cognitive: " + goal.label());
+                    zain.syncSnapshotToOwner();
+                    started = true;
+                }
+            }
+            case PROPOSE_APPROVAL -> {
+                if (owner != null && data.getPendingPermissionKey().isEmpty()) {
+                    ZainProgressionHelper.requestPermission(
+                        zain, data, goal.goalKey(), goal.label(),
+                        "Dost, kya main " + goal.label() + " start karoon?",
+                        "Friend, should I start: " + goal.label() + "?",
+                        "دوست، کیا میں " + goal.label() + " شروع کروں؟"
+                    );
+                    started = true;
+                }
+            }
+            default -> {}
+        }
+        if (started) {
+            synchronized (ctx) {
+                UnifiedTask task = newTask(
+                    entityId, srvKey, dimId, goal.goalKey(), goal.label(),
+                    TaskSource.COGNITIVE_GOAL, goal.kind(), goal.targetParam(), goal.targetCount(),
+                    prio, goal.missingPrerequisite(), execOwnerFor(goal.kind()), goal.label(),
+                    "verify:" + goal.goalKey(), goal.reason(), gameTime, DEFAULT_TIMEOUT_TICKS
+                );
+                authorizeAndActivate(ctx, task, execOwnerFor(goal.kind()), prio, gameTime, DEFAULT_TIMEOUT_TICKS);
+            }
+        }
+        return started;
+    }
+
+    private static boolean executeQueuedTask(
+        BrainContext ctx, ZainEntity zain, ServerLevel sl, ZainSavedData data, ServerPlayer owner,
+        UnifiedTask step, long gameTime
+    ) {
+        UUID entityId = zain.getUUID();
+        boolean started = false;
+        switch (step.actionKind()) {
+            case DEPOSIT_STORAGE -> {
+                BlockPos chest = ZainEconomyManager.findBestStorageForDeposit(zain, sl, 20);
+                if (chest != null) {
+                    authorizeExecution(entityId, "autonomous", 50, step.goalKey(), chest.toShortString(), "deposit surplus", gameTime, 450);
+                    ZainCognitiveEngine.beginTaskVerification(zain, sl, data, syntheticGoal(step, 55.0D));
+                    zain.requestDepositSurplusQuiet(chest);
+                    zain.setCurrentTask("[Independent] Storing surplus items");
+                    started = true;
+                } else if (ZainResourcePlanner.countAllWoodValue(zain.getBackpack()) >= 8
+                    && !ZainResourcePlanner.hasChestItem(zain.getBackpack())) {
+                    dispatchCraft(zain, sl, data, "chest", "craft:chest", "[Independent] Crafting chest for surplus storage");
+                    started = true;
+                } else if (owner != null && zain.requestDepositSurplus(owner)) {
+                    ZainCognitiveEngine.beginTaskVerification(zain, sl, data, syntheticGoal(step, 52.0D));
+                    zain.setCurrentTask("[Independent] Storing surplus items");
+                    started = true;
+                } else {
+                    authorizeExecution(entityId, "autonomous", 40, "explore:storage_spot", "scout",
+                        "discover new biome/cave/structure/ore", gameTime, 600);
+                    zain.setAutonomousTaskActive(true);
+                    zain.setZainState(ZainState.EXPLORE);
+                    zain.setCurrentTask("[Independent] Scouting safe spot for storage");
+                    started = true;
+                }
+            }
+            case CRAFT -> {
+                dispatchCraft(zain, sl, data, step.targetParam(), step.goalKey(), "[Independent] " + step.label());
+                started = true;
+            }
+            case MINE -> {
+                dispatchMine(zain, data, sl, step.targetParam(), step.targetCount(), step.goalKey(), "[Independent] " + step.label(), gameTime);
+                started = true;
+            }
+            case FARM -> {
+                authorizeExecution(entityId, "autonomous", 45, step.goalKey(), "crops", "harvest & replant crops", gameTime, 450);
+                ZainCognitiveEngine.beginTaskVerification(zain, sl, data, syntheticGoal(step, 50.0D));
+                zain.setAutonomousTaskActive(true);
+                zain.setZainState(ZainState.FARM);
+                zain.setCurrentTask("[Independent] " + step.label());
+                zain.syncSnapshotToOwner();
+                started = true;
+            }
+            case BUILD_SHELTER -> {
+                BlockPos origin = ZainIndependentPlanner.findSafeShelterOrigin(sl, zain.blockPosition());
+                if (origin == null) {
+                    data.recordGoalFailure("build:night_shelter");
+                    ZainCognitiveEngine.recordActionOutcome(entityId, data, "build:night_shelter", false,
+                        "no safe flat shelter origin nearby", gameTime);
+                    return false;
+                }
+                BuildPlan shelter = ProceduralHouseBuilder.createQuickNightShelter(origin, data.getBuildMaterialCorrections());
+                shelter.setDimensionId(sl.dimension().location().toString());
+                shelter.setApproved(true);
+                data.setActiveBuildPlan(shelter);
+                authorizeExecution(entityId, "autonomous", 55, "build:night_shelter", origin.toShortString(), "complete night shelter", gameTime, 1200);
+                ZainCognitiveEngine.beginTaskVerification(zain, sl, data, syntheticGoal(step, 70.0D));
+                zain.setAutonomousTaskActive(true);
+                zain.setZainState(ZainState.BUILD);
+                zain.setCurrentTask("[Independent] " + step.label());
+                zain.syncSnapshotToOwner();
+                started = true;
+            }
+            case EXPLORE -> {
+                authorizeExecution(entityId, "autonomous", 40, step.goalKey(), "scout",
+                    "discover new biome/cave/structure/ore", gameTime, 600);
+                ZainCognitiveEngine.beginTaskVerification(zain, sl, data, syntheticGoal(step, 42.0D));
+                zain.setAutonomousTaskActive(true);
+                zain.setZainState(ZainState.EXPLORE);
+                zain.setCurrentTask("[Independent] " + step.label());
+                zain.syncSnapshotToOwner();
+                started = true;
+            }
+            default -> {
+                zain.setAutonomousTaskActive(false);
+                zain.setCurrentTask("[Independent] " + step.label());
+                return false;
+            }
+        }
+        if (started) {
+            synchronized (ctx) {
+                authorizeAndActivate(ctx, step, step.executionOwner(), step.priority(), gameTime, step.timeoutTicks());
+            }
+        }
+        return started;
+    }
+
+    private static ZainCognitiveEngine.CandidateGoal syntheticGoal(UnifiedTask t, double score) {
+        return new ZainCognitiveEngine.CandidateGoal(
+            t.goalKey(), t.label(), t.actionKind(), t.targetParam(), t.targetCount(),
+            0, 0, 0, 0, 0, score, true, false, t.reason(), t.requiredResources()
+        );
+    }
+
+    private static void handleTeamworkCooperation(
+        ZainEntity zain, ServerLevel sl, ZainSavedData data, ServerPlayer owner,
+        ZainTeamworkCoordinator.TeamworkSignal team, long gameTime
+    ) {
+        if (team.activity() == ZainTeamworkCoordinator.OwnerActivity.MINING && owner != null) {
+            ZainTeamworkCoordinator.tryLightDarkMiningArea(zain, sl, owner);
+            ZainTeamworkCoordinator.maybeAnnounceTeamwork(zain, data, owner,
+                "Mining run mein saath hoon — alag blocks dekh raha hoon aur andhere mein torch laga dunga!",
+                "I've got your back on this mining run — I'll avoid your exact blocks and light up dark spots!",
+                "مائننگ میں ساتھ ہوں — اندھیرے میں مشعل لگا دوں گا!", ZainMood.FOCUSED);
+        } else if (team.activity() == ZainTeamworkCoordinator.OwnerActivity.BUILDING && owner != null) {
+            ZainTeamworkCoordinator.maybeAnnounceTeamwork(zain, data, owner,
+                "Building project note kar liya — zaroorat ho to resources jama kar ke madad karta hoon!",
+                "Noted our building project — let me know if you want me to gather or help build!",
+                "تعمیراتی پروجیکٹ نوٹ کر لیا — مدد کے لیے تیار ہوں!", ZainMood.CHEERFUL);
+        } else if (team.activity() == ZainTeamworkCoordinator.OwnerActivity.FARMING && owner != null
+            && ZainResourcePlanner.countAllFood(zain.getBackpack()) < ZainConfig.COMMON.minFoodTarget.get() + 4
+            && (data.getRoutineLastDoneTick("FARMING") < 0L || gameTime - data.getRoutineLastDoneTick("FARMING") > 1200L)
+            && ZainTeamworkCoordinator.hasMatureCropNear(sl, owner.blockPosition(), 8)) {
+            data.setActiveGoal("farm", "team_harvest");
+            zain.setAutonomousTaskActive(true);
+            zain.setZainState(ZainState.FARM);
+            zain.setCurrentTask("Teamwork: helping harvest ripe crops");
+            ZainTeamworkCoordinator.maybeAnnounceTeamwork(zain, data, owner,
+                "Chalo saath mein fasal kaat kar dubara beej lagate hain!",
+                "I'll help harvest the ripe crops and replant alongside you!",
+                "چلو ساتھ مل کر فصل کاٹ کر دوبارہ بیج لگاتے ہیں!", ZainMood.CHEERFUL);
+            zain.syncSnapshotToOwner();
+        }
+    }
+
+    private static boolean runSurvivalAndProgressionFallback(
+        BrainContext ctx, ZainEntity zain, ServerLevel sl, ZainSavedData data, ServerPlayer owner,
+        ZainBrainCore.BrainSnapshot brainSnap, ZainRoutineScheduler.ScheduleDecision routine,
+        long worldDay, String srvKey, String dimId, long gameTime
+    ) {
+        UUID entityId = zain.getUUID();
+        String preset = data.getPlaystylePreset();
+        ZainPersonality.PersonalityProfile profile = brainSnap.profile();
+        SimpleContainer inv = zain.getBackpack();
+        int food = ZainResourcePlanner.countAllFood(inv);
+        int minFood = ZainConfig.COMMON.minFoodTarget.get() + ("fighter".equals(preset) ? 4 : 0) + profile.getFoodReserveBonus();
+        int woodVal = ZainResourcePlanner.countAllWoodValue(inv);
+        int minWood = ZainConfig.COMMON.minWoodTarget.get() + ("builder".equals(preset) ? 12 : 0) + profile.getBuildingReserveBonus();
+        int cobble = ZainResourcePlanner.countCobbleAndStone(inv);
+        int minCobble = ZainConfig.COMMON.minCobbleTarget.get() + ("builder".equals(preset) ? 20 : 0) + profile.getBuildingReserveBonus();
+        int torches = ZainResourcePlanner.countTorches(inv);
+        int minTorches = ZainConfig.COMMON.minTorchTarget.get() + ("builder".equals(preset) ? 4 : 0);
+        int fuel = ZainResourcePlanner.countFuel(inv);
+        int minCoal = ZainConfig.COMMON.minCoalTarget.get();
+        int iron = ZainResourcePlanner.countIron(inv);
+        int minIron = ZainConfig.COMMON.minIronTarget.get() + ("fighter".equals(preset) ? 6 : 0) + profile.getCombatGearBonus();
+        int lowDur = ZainConfig.COMMON.lowToolDurabilityThreshold.get();
+        int filledSlots = ZainInventoryManager.countFilledSlots(inv);
+        long dayTime = sl.getDayTime() % 24000L;
+        boolean duskOrNight = !sl.isDay() || dayTime >= 11500L;
+        boolean inOverworld = sl.dimension().equals(Level.OVERWORLD);
+        BlockPos home = data.getHome(dimId);
+        BuildPlan activePlan = data.getActiveBuildPlan();
+
+        if (ZainConfig.COMMON.autonomousBasePlacement.get() && home != null && sl.hasChunkAt(home)
+            && zain.blockPosition().distSqr(home) <= 22.0 * 22.0) {
+            if (ZainResourcePlanner.hasCraftingTableItem(inv) && !hasBlockNearby(sl, home, 8, Blocks.CRAFTING_TABLE)
+                && zain.tryPlaceUtilityBlockNearHome(sl, Blocks.CRAFTING_TABLE, Items.CRAFTING_TABLE)) {
+                data.addMemory(MemoryEntry.Category.BUILD, "Placed crafting table at base");
+                maybeNotify(zain, data, owner, "Base par apna crafting table rakh diya!",
+                    "Placed a crafting table at our base!", "بیس پر کرافٹنگ ٹیبل رکھ دیا!", ZainMood.PROUD);
+                return true;
+            }
+            if (ZainResourcePlanner.hasFurnaceItem(inv) && !hasFurnaceNearby(sl, home, 8)
+                && zain.tryPlaceUtilityBlockNearHome(sl, Blocks.FURNACE, Items.FURNACE)) {
+                data.addMemory(MemoryEntry.Category.BUILD, "Placed furnace at base");
+                maybeNotify(zain, data, owner, "Base par furnace laga diya — ab smelting aasaan hai!",
+                    "Set up a furnace at our base!", "بیس پر بھٹی لگا دی!", ZainMood.PROUD);
+                return true;
+            }
+            if (ZainResourcePlanner.hasChestItem(inv) && !hasChestNearby(sl, home, 8)
+                && zain.tryPlaceUtilityBlockNearHome(sl, Blocks.CHEST, Items.CHEST)) {
+                data.addMemory(MemoryEntry.Category.BUILD, "Placed storage chest at base");
+                maybeNotify(zain, data, owner, "Base par storage chest rakh diya!",
+                    "Placed a storage chest at our base!", "بیس پر چیسٹ رکھ دیا!", ZainMood.PROUD);
+                return true;
+            }
+        }
+
+        if (filledSlots >= 22) {
+            BlockPos chest = ZainEconomyManager.findBestStorageForDeposit(zain, sl, 18);
+            if (chest != null) {
+                data.setActiveGoal("storage", "deposit_surplus");
+                data.recordRoutineCompleted("BUILDING_STORAGE", gameTime);
+                zain.awardSkillXp(SkillType.RESOURCE_MANAGEMENT, 6, "organized surplus into base storage");
+                zain.requestDepositSurplusQuiet(chest);
+                return true;
+            }
+            if (ZainResourcePlanner.hasChestItem(inv) && home != null && sl.hasChunkAt(home)
+                && zain.blockPosition().distSqr(home) <= 18.0 * 18.0) {
+                zain.tryPlaceUtilityBlockNearHome(sl, Blocks.CHEST, Items.CHEST);
+                return true;
+            }
+            if (woodVal >= 8 && !ZainResourcePlanner.hasChestItem(inv)) {
+                dispatchCraft(zain, sl, data, "chest", "storage_chest", "Crafting chest for full backpack");
+                return true;
+            }
+        }
+
+        if (home != null && sl.hasChunkAt(home) && zain.blockPosition().distSqr(home) <= 24.0 * 24.0) {
+            if (!hasBlockNearby(sl, home, 10, Blocks.CRAFTING_TABLE) && !ZainResourcePlanner.hasCraftingTableItem(inv) && woodVal >= 4) {
+                dispatchCraft(zain, sl, data, "crafting_table", "base_table", "Crafting a crafting table for base");
+                return true;
+            }
+            if (!hasFurnaceNearby(sl, home, 10) && !ZainResourcePlanner.hasFurnaceItem(inv) && cobble >= 8) {
+                dispatchCraft(zain, sl, data, "furnace", "base_furnace", "Crafting a furnace for base");
+                return true;
+            }
+        }
+
+        String nextCraft = ZainResourcePlanner.pickNextCraftableUpgrade(zain, data.getGearShareMode());
+        if (nextCraft != null && data.getGoalFailureCount("craft:" + nextCraft) < 2) {
+            dispatchCraft(zain, sl, data, nextCraft, "craft:" + nextCraft, "Autonomous: crafting " + nextCraft.replace('_', ' '));
+            return true;
+        }
+        String progModeNow = data.getProgressionMode();
+        if (("auto".equals(progModeNow) || "ask".equals(progModeNow))
+            && ZainResourcePlanner.canCraftEnchantingTable(inv)
+            && data.getGoalFailureCount("craft:enchanting_table") < 2) {
+            dispatchCraft(zain, sl, data, "enchanting_table", "craft:enchanting_table", "Autonomous: crafting enchanting table");
+            return true;
+        }
+        String sparePlayerCraft = ZainResourcePlanner.pickSparePlayerGearCraft(zain, data.getGearShareMode());
+        if (sparePlayerCraft != null && data.getGoalFailureCount("craft:spare_" + sparePlayerCraft) < 2) {
+            dispatchCraft(zain, sl, data, sparePlayerCraft, "craft:spare_" + sparePlayerCraft,
+                "Crafting spare " + sparePlayerCraft.replace('_', ' ') + " for player/base");
+            return true;
+        }
+
+        if ((ZainResourcePlanner.isMissingOrDamagedTool(zain, "pickaxe", lowDur)
+            || ZainResourcePlanner.isMissingOrDamagedTool(zain, "axe", lowDur)
+            || ZainResourcePlanner.isMissingOrDamagedTool(zain, "sword", lowDur))
+            && data.getGoalFailureCount("chest_tools") < 2) {
+            BlockPos toolChest = ZainEconomyManager.findRememberedChestForTools(sl, zain.blockPosition(), 28);
+            if (toolChest == null) {
+                toolChest = ZainInventoryManager.findNearestStorageContainer(
+                    sl, zain.blockPosition(), 18, ZainInventoryManager::containerHasToolOrArmor);
+            }
+            if (toolChest != null) {
+                data.setActiveGoal("chest_tools", toolChest.toShortString());
+                zain.requestRetrieveToolsQuiet(toolChest);
+                return true;
+            }
+        }
+
+        if (inOverworld && ZainConfig.COMMON.autonomousShelterBuilding.get() && duskOrNight && home == null
+            && activePlan == null && !hasOverheadCover(sl, zain.blockPosition())
+            && woodVal >= 20 && cobble >= 16 && data.getGoalFailureCount("build:night_shelter") < 1) {
+            BlockPos origin = zain.blockPosition().relative(zain.getDirection(), 3);
+            BuildPlan shelter = ProceduralHouseBuilder.createQuickNightShelter(origin, data.getBuildMaterialCorrections());
+            shelter.setDimensionId(dimId);
+            shelter.setApproved(true);
+            data.setActiveBuildPlan(shelter);
+            data.setHome(dimId, origin);
+            data.setActiveGoal("build:night_shelter", origin.toShortString());
+            zain.setAutonomousTaskActive(true);
+            zain.setZainState(ZainState.BUILD);
+            zain.setCurrentTask("Building night survival shelter");
+            maybeNotify(zain, data, owner,
+                "Raat ho rahi hai aur home nahi tha — apna chota survival shelter khud bana raha hoon!",
+                "Night is falling and we don't have a home yet — building a quick survival shelter myself!",
+                "رات ہو رہی ہے اور گھر نہیں ہے — چھوٹا شیلٹر بنا رہا ہوں!", ZainMood.FOCUSED);
+            return true;
+        }
+
+        if (home != null && (routine.activity() == ZainRoutineScheduler.Activity.NIGHT_SAFETY_REST
+            || (!sl.isDay() && (zain.getHealth() < zain.getMaxHealth() * 0.5f || filledSlots >= 24)))
+            && sl.hasChunkAt(home) && zain.blockPosition().distSqr(home) > 12.0 * 12.0
+            && isNavigationAuthorized(entityId, "autonomous", 48, gameTime)) {
+            authorizeExecution(entityId, "autonomous", 48, "return_home", home.toShortString(), "reach base safely", gameTime, 500);
+            data.setActiveGoal("return_home", home.toShortString());
+            zain.getNavigation().moveTo(home.getX() + 0.5, home.getY(), home.getZ() + 0.5, 1.18D);
+            zain.setCurrentTask("Heading home (" + routine.reason() + ")");
+            return true;
+        }
+
+        if (food < minFood) {
+            data.setActiveGoal("gather_food", food + "/" + minFood);
+            return true;
+        }
+
+        if (routine.activity() == ZainRoutineScheduler.Activity.FARMING
+            && (ZainTeamworkCoordinator.hasMatureCropNear(sl, zain.blockPosition(), 12)
+                || (home != null && sl.hasChunkAt(home) && zain.blockPosition().distSqr(home) <= 18.0 * 18.0
+                    && ZainTeamworkCoordinator.hasMatureCropNear(sl, home, 10)))) {
+            data.setActiveGoal("farm", routine.reason());
+            zain.setAutonomousTaskActive(true);
+            zain.setZainState(ZainState.FARM);
+            zain.setCurrentTask("Daily routine: harvesting crops");
+            zain.syncSnapshotToOwner();
+            return true;
+        }
+
+        if (ZainConfig.COMMON.enableAutoResourceGathering.get()) {
+            if (woodVal < minWood && !isGoalExhausted(zain, data, "mine:wood", gameTime)) {
+                dispatchMine(zain, data, sl, "wood", Math.min(12, Math.max(4, (minWood - woodVal + 3) / 4)),
+                    "mine:wood", "Autonomous: gathering wood", gameTime);
+                return true;
+            }
+            if (cobble < minCobble && !isGoalExhausted(zain, data, "mine:stone", gameTime)) {
+                dispatchMine(zain, data, sl, "stone", Math.min(16, minCobble - cobble),
+                    "mine:stone", "Autonomous: mining cobblestone", gameTime);
+                return true;
+            }
+            if ((fuel < minCoal || (torches < minTorches && fuel == 0))
+                && !isGoalExhausted(zain, data, "mine:coal", gameTime)) {
+                dispatchMine(zain, data, sl, "coal", Math.min(10, Math.max(4, minCoal - fuel)),
+                    "mine:coal", "Autonomous: mining coal", gameTime);
+                return true;
+            }
+        }
+
+        ZainResourcePlanner.ProgressionTier tier = ZainResourcePlanner.getProgressionTier(zain);
+        int pickTier = ZainResourcePlanner.getBestToolTierLevel(zain, "pickaxe");
+        int armorDef = ZainResourcePlanner.getArmorDefenseTotal(zain);
+        int rawOres = ZainResourcePlanner.countRawOres(inv);
+
+        if (rawOres > 0 && fuel > 0 && cobble >= 8
+            && !ZainResourcePlanner.hasFurnaceItem(inv)
+            && !hasFurnaceNearby(sl, zain.blockPosition(), 14)
+            && data.getGoalFailureCount("craft:furnace") < 2) {
+            dispatchCraft(zain, sl, data, "furnace", "craft:furnace", "Crafting furnace to smelt ores for gear upgrades");
+            return true;
+        }
+        if (ZainConfig.COMMON.enableAutoResourceGathering.get()) {
+            if ((tier == ZainResourcePlanner.ProgressionTier.STONE || iron < minIron || armorDef < 15 || pickTier < 3)
+                && pickTier >= 2 && ZainInventoryManager.countItem(inv, Items.RAW_IRON) < 12
+                && !isGoalExhausted(zain, data, "mine:iron", gameTime)) {
+                ZainMiningPlanner.MiningSpec ironSpec = ZainMiningPlanner.resolveSpec(sl, zain.blockPosition(), "iron");
+                String ironLabel = ironSpec.minY() >= 180
+                    ? "Autonomous: mining mountain iron (Y=200-232)"
+                    : "Autonomous: mining iron (caves/Y=16)";
+                dispatchMine(zain, data, sl, "iron", Math.min(12, Math.max(6, Math.max(minIron, 16) - iron)),
+                    "mine:iron", ironLabel, gameTime);
+                return true;
+            }
+            if (pickTier >= 3 && (ZainResourcePlanner.countDiamond(inv) < 12 || armorDef < 20 || pickTier < 4)
+                && !isGoalExhausted(zain, data, "mine:diamond", gameTime)) {
+                dispatchMine(zain, data, sl, "diamond", 4, "mine:diamond", "Autonomous: mining diamonds at Y=-58", gameTime);
+                return true;
+            }
+            if (pickTier >= 2 && rawOres < 4 && !isGoalExhausted(zain, data, "mine:ore", gameTime)) {
+                dispatchMine(zain, data, sl, "ore", 6, "mine:ore", "Autonomous: mining nearby ores", gameTime);
+                return true;
+            }
+        }
+
+        String progMode = data.getProgressionMode();
+        ZainCampaignManager.CampaignObjective campObj = "overworld".equals(progMode) || "command".equals(progMode)
+            ? null : ZainCampaignManager.evaluateNextCampaignObjective(zain, sl, data);
+        if (campObj != null && campObj.needsApproval() && data.getPendingPermissionKey().isEmpty()
+            && owner != null && (campObj.goalKey().startsWith("boss:") || campObj.goalKey().contains("nether"))
+            && (ZainConfig.COMMON.requirePermissionForBosses.get() || "ask".equals(progMode))) {
+            long nowMs = System.currentTimeMillis();
+            if (nowMs - data.getLastProactiveNoteMs() >= ZainConfig.COMMON.proactiveChatCooldownSeconds.get() * 1000L) {
+                data.setLastProactiveNoteMs(nowMs);
+                ZainProgressionHelper.requestPermission(
+                    zain, data, campObj.goalKey(), campObj.label(),
+                    "Dost, hamari tayyari achi hai — kya hum " + campObj.label() + " start karein?",
+                    "Friend, our gear looks ready — should we start: " + campObj.label() + "?",
+                    "دوست، کیا ہم " + campObj.label() + " شروع کریں؟"
+                );
+                return true;
+            }
+        }
+        if (campObj != null && !campObj.needsApproval() && !campObj.mineSuggestion().isEmpty()
+            && campObj.targetCount() > 0
+            && !isGoalExhausted(zain, data, "mine:" + campObj.mineSuggestion(), gameTime)
+            && (data.getBehaviourMode() == ZainBehaviourMode.AUTONOMOUS || data.getBehaviourMode() == ZainBehaviourMode.INDEPENDENT)) {
+            dispatchMine(zain, data, sl, campObj.mineSuggestion(), Math.min(12, campObj.targetCount()),
+                campObj.goalKey(), "Campaign (Day " + worldDay + "): " + campObj.label(), gameTime);
+            return true;
+        }
+
+        maybeSendProactiveNote(zain, data, owner, duskOrNight, woodVal, food, worldDay);
+        maybeAskOwnerIfStuck(zain, data, owner, food < 2 ? "food" : woodVal < 4 ? "wood" : null);
+        return false;
+    }
+
+    private static void dispatchCraft(ZainEntity zain, ServerLevel sl, ZainSavedData data, String item, String goalKey, String taskLabel) {
+        UUID entityId = zain.getUUID();
+        long nowTick = sl.getGameTime();
+        int startItems = ZainCognitiveEngine.countSpecificTarget(zain, ZainCognitiveEngine.ActionKind.CRAFT, item);
+        String execOwner = "smelt".equalsIgnoreCase(item) ? "smelt" : "autonomous";
+        int execPrio = "smelt".equalsIgnoreCase(item) ? 55 : 45;
+        authorizeExecution(entityId, execOwner, execPrio, goalKey, item, "crafted " + item, nowTick, 400);
+        ZainCognitiveEngine.CandidateGoal synthetic = new ZainCognitiveEngine.CandidateGoal(
+            goalKey, taskLabel, ZainCognitiveEngine.ActionKind.CRAFT, item, 1,
+            0, 0, 0, 0, 0, 50.0D, true, false, taskLabel, ""
+        );
+        ZainCognitiveEngine.beginTaskVerification(zain, sl, data, synthetic);
+        ZainDecisionCycle.verifyTrackedAction(entityId, data, goalKey, zain.blockPosition(), startItems);
+        ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.EXECUTE, goalKey, taskLabel);
+        ZainDecisionCycle.beginTrackingAction(entityId, goalKey, zain.blockPosition(), startItems);
+        data.setActiveGoal(goalKey, item);
+        zain.setAutonomousTaskActive(true);
+        zain.setResumeBuildWhenGathered(false);
+        zain.setRequestedCraftItem(item);
+        zain.setZainState(ZainState.CRAFT);
+        zain.setCurrentTask(taskLabel);
+        zain.syncSnapshotToOwner();
+    }
+
+    private static void dispatchMine(ZainEntity zain, ZainSavedData data, ServerLevel sl, String target, int count, String goalKey, String taskLabel, long gameTime) {
+        UUID entityId = zain.getUUID();
+        int startItems = ZainCognitiveEngine.countSpecificTarget(zain, ZainCognitiveEngine.ActionKind.MINE, target);
+        authorizeExecution(entityId, "autonomous", 45, goalKey, target, "mined " + target + " x" + count, gameTime, 600);
+        ZainCognitiveEngine.CandidateGoal synthetic = new ZainCognitiveEngine.CandidateGoal(
+            goalKey, taskLabel, ZainCognitiveEngine.ActionKind.MINE, target, count,
+            0, 0, 0, 0, 0, 50.0D, true, false, taskLabel, ""
+        );
+        ZainCognitiveEngine.beginTaskVerification(zain, sl, data, synthetic);
+        ZainDecisionCycle.verifyTrackedAction(entityId, data, goalKey, zain.blockPosition(), startItems);
+        ZainDecisionCycle.recordDecision(entityId, data, ZainDecisionCycle.Phase.EXECUTE, goalKey, taskLabel + " (" + target + " x" + count + ")");
+        ZainDecisionCycle.beginTrackingAction(entityId, goalKey, zain.blockPosition(), startItems);
+        data.setActiveGoal(goalKey, target + " x" + count);
+        zain.setAutonomousTaskActive(true);
+        zain.setResumeBuildWhenGathered(false);
+        zain.setRequestedMineTarget(target);
+        zain.setRequestedMineCount(count);
+        zain.setZainState(ZainState.MINE);
+        zain.setCurrentTask(taskLabel);
+
+        BlockPos remembered = data.findNearestResourceSpot(target, zain.blockPosition(), 96.0);
+        if (remembered != null && !data.isUnproductiveSpot(target, remembered, gameTime, 10.0)
+            && zain.blockPosition().distSqr(remembered) > 12.0 * 12.0
+            && isNavigationAuthorized(entityId, "autonomous", 45, gameTime)) {
+            zain.getNavigation().moveTo(remembered.getX() + 0.5, remembered.getY(), remembered.getZ() + 0.5, 1.15D);
+        }
+        zain.syncSnapshotToOwner();
+    }
+
+    private static boolean isGoalExhausted(ZainEntity zain, ZainSavedData data, String goalKey, long gameTime) {
+        if (data.getGoalFailureCount(goalKey) >= 3) {
+            if (data.isUnproductiveSpot(goalKey.replace("mine:", ""), zain.blockPosition(), gameTime, 18.0)) return true;
+            data.clearGoalFailure(goalKey);
+        }
+        return data.isUnproductiveSpot(goalKey.replace("mine:", ""), zain.blockPosition(), gameTime, 14.0);
+    }
+
+    private static void maybeSendProactiveNote(ZainEntity zain, ZainSavedData data, ServerPlayer owner, boolean duskOrNight, int woodVal, int food, long worldDay) {
+        if (owner == null) return;
+        String verb = data.getChatVerbosity();
+        if ("minimal".equals(verb) || "quiet".equals(verb)) return;
+        long now = System.currentTimeMillis();
+        long baseCdMs = ZainConfig.COMMON.proactiveChatCooldownSeconds.get() * 1000L;
+        long cdMs = "expressive".equals(verb) ? Math.max(30_000L, baseCdMs / 2L) : baseCdMs;
+        if (now - data.getLastProactiveNoteMs() < cdMs) return;
+        if (duskOrNight && !data.hasHome("minecraft:overworld")) {
+            data.setLastProactiveNoteMs(now);
+            zain.sendWithVerbosity("normal",
+                "Day " + worldDay + ": Raat kareeb hai aur abhi home set nahi — safe shelter banana chahiye!",
+                "Day " + worldDay + ": Night is close and we don't have a home saved — let's secure shelter!",
+                "رات قریب ہے، محفوظ شیلٹر بنانا چاہیے!", ZainMood.CAUTIOUS);
+        } else if (woodVal < 8) {
+            data.setLastProactiveNoteMs(now);
+            zain.sendWithVerbosity("normal",
+                "Wood kam ho rahi hai — main khud trees chop karne ka plan kar raha hoon.",
+                "Running low on wood — planning to chop some trees myself.",
+                "لکڑی کم ہو رہی ہے — میں خود جمع کروں گا۔", ZainMood.CURIOUS);
+        } else if (food < 4) {
+            data.setLastProactiveNoteMs(now);
+            zain.sendWithVerbosity("normal",
+                "Food supply kam hai dost — chalo crops ya hunting dekhte hain.",
+                "Food is getting low — I'll look for crops or food sources.",
+                "کھانا کم ہے دوست — خوراک جمع کرتے ہیں۔", ZainMood.CURIOUS);
+        }
+    }
+
+    private static void maybeAskOwnerIfStuck(ZainEntity zain, ZainSavedData data, ServerPlayer owner, String missing) {
+        if (owner == null || missing == null) return;
+        String failKey = "food".equals(missing) ? "gather_food" : "mine:" + missing;
+        if (data.getGoalFailureCount(failKey) < 2) return;
+        long now = System.currentTimeMillis();
+        long cdMs = ZainConfig.COMMON.askOwnerHelpCooldownSeconds.get() * 1000L;
+        if (now - data.getLastHelpAskMs() < cdMs) return;
+        data.setLastHelpAskMs(now);
+        data.recordMistake("Struggled to find " + missing + " nearby — explore a new biome or ask teammate.");
+        ZainLifeManager.speakFailureLesson(zain, data, missing);
+        zain.sendLocalizedToOwner(
+            "Dost maine khud " + missing + " dhoondne ki koshish ki lekin aas paas nahi mila — agar ho to thora share kar do?",
+            "Hey, I tried gathering " + missing + " myself but couldn't find any around here — any chance you have a little to spare?",
+            "دوست میں نے خود " + missing + " ڈھونڈا مگر آس پاس نہیں ملا — اگر ہو تو تھوڑا دے دو؟", ZainMood.CAUTIOUS);
+    }
+
+    private static void maybeNotify(ZainEntity zain, ZainSavedData data, ServerPlayer owner, String romanUrdu, String en, String ur, ZainMood mood) {
+        if (owner == null) return;
+        long now = System.currentTimeMillis();
+        if (now - data.getLastSpontaneousChatMs() < 60_000L) return;
+        data.setLastSpontaneousChatMs(now);
+        zain.sendWithVerbosity("normal", romanUrdu, en, ur, mood);
+    }
+
+    private static boolean hasBlockNearby(ServerLevel sl, BlockPos center, int radius, Block block) {
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (sl.hasChunkAt(p) && sl.getBlockState(p).is(block)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasFurnaceNearby(ServerLevel sl, BlockPos center, int radius) {
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (!sl.hasChunkAt(p)) continue;
+                    BlockEntity be = sl.getBlockEntity(p);
+                    if (ZainBlockInteractHelper.isFurnace(be)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasChestNearby(ServerLevel sl, BlockPos center, int radius) {
+        return ZainInventoryManager.findNearestStorageContainer(sl, center, radius, null) != null;
+    }
+
+    private static boolean hasOverheadCover(ServerLevel sl, BlockPos pos) {
+        for (int dy = 2; dy <= 5; dy++) {
+            BlockState above = sl.getBlockState(pos.above(dy));
+            if (above.isSolidRender(sl, pos.above(dy))) return true;
+        }
+        return false;
+    }
+}

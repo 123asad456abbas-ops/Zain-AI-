@@ -49,6 +49,20 @@ public final class ZainIndependentPlanner {
         String goalKey
     ) {}
 
+    /**
+     * Structured proposal submitted to ZainUnifiedBrainEngine.
+     * The planner NEVER executes gameplay actions directly.
+     */
+    public record PlanProposal(
+        PlanStep step,
+        String reason,
+        String expectedOutcome,
+        String requiredResources,
+        boolean dependenciesMet,
+        boolean needsRevision,
+        String revisionReason
+    ) {}
+
     private ZainIndependentPlanner() {}
 
     /**
@@ -116,7 +130,7 @@ public final class ZainIndependentPlanner {
         if (duskOrNight && !hasHome && sl.dimension().equals(Level.OVERWORLD)
             && ZainConfig.COMMON.autonomousShelterBuilding.get()
             && woodVal >= 20 && cobble >= 16
-            && data.getGoalFailureCount("night_shelter") < 1) {
+            && data.getGoalFailureCount("build:night_shelter") < 1) {
             steps.add(new PlanStep("Build quick survival night shelter", ActionKind.SHELTER, "night_shelter", 1, "build:night_shelter"));
         }
 
@@ -219,7 +233,7 @@ public final class ZainIndependentPlanner {
                     if (!inNether && pickTier >= 3 && !isBlocked(data, "mine:redstone", zain.blockPosition(), gameTime)) {
                         int batch = Math.min(12, Math.max(4, need.missing()));
                         steps.add(new PlanStep(
-                            "Branch mine " + batch + "x redstone at Y=-59 (base " + need.total() + "/" + need.target() + ")",
+                            "Branch mine " + batch + "x redstone at Y=-58 (base " + need.total() + "/" + need.target() + ")",
                             ActionKind.MINE, "redstone", batch, "mine:redstone"));
                     }
                 }
@@ -252,140 +266,129 @@ public final class ZainIndependentPlanner {
     }
 
     /**
-     * Picks the best immediate next step, persists the plan preview in ZainSavedData,
-     * and dispatches it cleanly through existing Zain goals (zero duplication of logic!).
+     * Evaluates logical dependencies, prerequisites, and cooldowns for one step.
      */
-    public static boolean executeNextStep(ZainEntity zain, ServerLevel sl, ZainSavedData data, ServerPlayer owner, long gameTime) {
-        List<PlanStep> plan = buildPlan(zain, sl, data, gameTime);
-        List<String> stepLabels = new ArrayList<>();
-        for (PlanStep s : plan) {
-            stepLabels.add(s.label());
-            if (stepLabels.size() >= 6) break;
+    public static PlanProposal wrapStepAsProposal(PlanStep s, ZainEntity zain, ServerLevel sl, ZainSavedData data, long gameTime) {
+        if (s == null) {
+            return new PlanProposal(null, "no step generated", "", "", false, true, "empty plan");
         }
-        data.setIndependentPlanSteps(stepLabels);
-
-        PlanStep next = plan.get(0);
-        String prev = data.getIndependentCurrentStep();
-        if (!prev.isEmpty() && !prev.equals(next.label())) {
-            // Only count previous step as completed if it is no longer queued anywhere in the plan
-            boolean stillQueued = false;
-            for (PlanStep s : plan) {
-                if (prev.equals(s.label())) {
-                    stillQueued = true;
-                    break;
-                }
-            }
-            String prevGoal = data.getActiveGoalKey();
-            if (!stillQueued && (prevGoal.isEmpty() || data.getGoalFailureCount(prevGoal) == 0)) {
-                data.recordIndependentStepCompleted(prev);
-            }
+        if (com.zainai.brain.ZainCognitiveEngine.isCoolingDown(data, s.goalKey(), gameTime)) {
+            return new PlanProposal(s, "step cooling down", "", "", false, true, s.goalKey() + " on cooldown");
         }
-        data.setIndependentCurrentStep(next.label());
-        data.setActiveGoal(next.goalKey(), next.label());
-
-        // Occasionally refresh a non-blocking high-level Gemini strategic note (never delays execution!)
-        maybeRefreshAiStrategicNote(zain, sl, data, stepLabels);
-
-        switch (next.kind()) {
-            case STORE -> {
-                if (owner != null && zain.requestDepositSurplus(owner)) {
-                    zain.setCurrentTask("[Independent] Storing surplus items");
-                    return true;
-                }
-                // Don't reset active exploration every second if already scouting
-                if (zain.getZainState() == ZainState.EXPLORE && zain.isAutonomousTaskActive()) {
-                    return true;
-                }
-                zain.setAutonomousTaskActive(true);
-                zain.setZainState(ZainState.EXPLORE);
-                zain.setCurrentTask("[Independent] Scouting safe spot for storage");
-                return true;
-            }
-            case CRAFT -> {
-                zain.setAutonomousTaskActive(true);
-                zain.setResumeBuildWhenGathered(false);
-                zain.setRequestedCraftItem(next.target());
-                zain.setZainState(ZainState.CRAFT);
-                zain.setCurrentTask("[Independent] " + next.label());
-                zain.syncSnapshotToOwner();
-                return true;
-            }
+        String req = "";
+        boolean depsMet = true;
+        String revReason = "";
+        int woodVal = ZainResourcePlanner.countAllWoodValue(zain.getBackpack());
+        int cobble = ZainResourcePlanner.countCobbleAndStone(zain.getBackpack());
+        int pickTier = ZainResourcePlanner.getBestToolTierLevel(zain, "pickaxe");
+        switch (s.kind()) {
             case MINE -> {
-                zain.setAutonomousTaskActive(true);
-                zain.setResumeBuildWhenGathered(false);
-                zain.setRequestedMineTarget(next.target());
-                zain.setRequestedMineCount(next.batchCount());
-                zain.setZainState(ZainState.MINE);
-                zain.setCurrentTask("[Independent] " + next.label());
-                zain.syncSnapshotToOwner();
-                return true;
-            }
-            case FARM -> {
-                zain.setAutonomousTaskActive(true);
-                zain.setZainState(ZainState.FARM);
-                zain.setCurrentTask("[Independent] " + next.label());
-                zain.syncSnapshotToOwner();
-                return true;
+                if ("diamond".equals(s.target()) || "redstone".equals(s.target())) {
+                    req = "iron+ pickaxe";
+                    if (pickTier < 3) { depsMet = false; revReason = "requires iron+ pickaxe"; }
+                } else if ("iron".equals(s.target()) || "lapis".equals(s.target())) {
+                    req = "stone+ pickaxe";
+                    if (pickTier < 2) { depsMet = false; revReason = "requires stone+ pickaxe"; }
+                } else if ("ancient_debris".equals(s.target())) {
+                    req = "diamond+ pickaxe";
+                    if (pickTier < 4) { depsMet = false; revReason = "requires diamond+ pickaxe"; }
+                }
             }
             case SHELTER -> {
-                BlockPos origin = findSafeShelterOrigin(sl, zain.blockPosition());
-                if (origin == null) {
-                    data.recordGoalFailure("night_shelter");
-                    return false;
-                }
-                com.zainai.building.BuildPlan shelter =
-                    com.zainai.building.ProceduralHouseBuilder.createQuickNightShelter(origin, data.getBuildMaterialCorrections());
-                shelter.setDimensionId(sl.dimension().location().toString());
-                shelter.setApproved(true);
-                data.setActiveBuildPlan(shelter);
-                zain.setAutonomousTaskActive(true);
-                zain.setZainState(ZainState.BUILD);
-                zain.setCurrentTask("[Independent] " + next.label());
-                zain.syncSnapshotToOwner();
-                return true;
+                req = "wood>=20, cobble>=16, safe origin";
+                if (woodVal < 20 || cobble < 16) { depsMet = false; revReason = "insufficient shelter materials"; }
             }
-            case EXPLORE -> {
-                if (zain.getZainState() == ZainState.EXPLORE && zain.isAutonomousTaskActive()) {
-                    return true;
-                }
-                zain.setAutonomousTaskActive(true);
-                zain.setZainState(ZainState.EXPLORE);
-                zain.setCurrentTask("[Independent] " + next.label());
-                zain.syncSnapshotToOwner();
-                return true;
+            case CRAFT -> {
+                req = "recipe materials for " + s.target();
+                if (isCraftBlocked(data, s.goalKey())) { depsMet = false; revReason = "craft repeatedly failed"; }
             }
-            default -> {
-                return false;
-            }
+            case FARM -> req = "nearby mature crops";
+            case STORE -> req = "chest or wood>=8";
+            case EXPLORE -> req = "healthy reserve & clear path";
+            case WAIT -> { depsMet = false; revReason = "all queued steps cooling down"; }
         }
+        String expected = switch (s.kind()) {
+            case MINE -> "collect " + s.batchCount() + "x " + s.target();
+            case CRAFT -> "craft " + s.target() + " into backpack";
+            case FARM -> "harvest & replant crops";
+            case STORE -> "free backpack slots into chest";
+            case SHELTER -> "complete night shelter BuildPlan";
+            case EXPLORE -> "discover new biome, cave, structure, or exposed ore";
+            case WAIT -> "wait briefly until cooldown clears";
+        };
+        return new PlanProposal(s, s.label(), expected, req, depsMet, !depsMet, revReason);
     }
 
     /**
-     * Strictly rate-limited, non-blocking Gemini strategic planning note.
-     * Local Java executes every action instantly regardless of API availability.
+     * Generates and validates the next step proposal WITHOUT executing any gameplay action.
      */
-    private static void maybeRefreshAiStrategicNote(ZainEntity zain, ServerLevel sl, ZainSavedData data, List<String> upcoming) {
+    public static PlanProposal proposeNextStep(ZainEntity zain, ServerLevel sl, ZainSavedData data, long gameTime) {
+        List<PlanStep> plan = buildPlan(zain, sl, data, gameTime);
+        for (PlanStep s : plan) {
+            PlanProposal prop = wrapStepAsProposal(s, zain, sl, data, gameTime);
+            if (prop.dependenciesMet()) {
+                return prop;
+            }
+        }
+        PlanStep wait = new PlanStep("Waiting briefly — queued steps cooling down", ActionKind.WAIT, "cooldown", 0, "wait:cooldown");
+        return new PlanProposal(wait, "all steps cooling down or blocked", "resume when dependencies clear", "", false, true, "no feasible step");
+    }
+
+    /**
+     * Legacy entry point retained for callers & commands.
+     * Proposes the next validated step to {@link com.zainai.brain.ZainUnifiedBrainEngine}
+     * — never executes gameplay actions directly.
+     */
+    public static boolean executeNextStep(ZainEntity zain, ServerLevel sl, ZainSavedData data, ServerPlayer owner, long gameTime) {
+        PlanProposal proposal = proposeNextStep(zain, sl, data, gameTime);
+        return com.zainai.brain.ZainUnifiedBrainEngine.submitPlannerProposal(zain, sl, data, owner, proposal);
+    }
+
+    /**
+     * Strictly rate-limited, non-blocking Gemini structured plan proposal.
+     * Proposals are validated against real Minecraft state/prerequisites by ZainCognitiveEngine
+     * and compete fairly inside the single unified utility pool. Local Java remains authoritative.
+     */
+    public static void maybeRefreshAiStrategicNote(ZainEntity zain, ServerLevel sl, ZainSavedData data, List<String> upcoming) {
         if (!GeminiApiKeyProvider.hasKey()) return;
         long now = System.currentTimeMillis();
         if (now - data.getLastIndependentAiPlanMs() < AI_PLAN_COOLDOWN_MS) return;
         data.setLastIndependentAiPlanMs(now);
 
         long day = ZainCampaignManager.getWorldDay(sl);
+        int pickTier = ZainResourcePlanner.getBestToolTierLevel(zain, "pickaxe");
+        int filledSlots = ZainInventoryManager.countFilledSlots(zain.getBackpack());
+        String dimId = sl.dimension().location().toString();
+        boolean hasHome = data.getHome(dimId) != null;
         String prompt = "Day " + day
             + ", HP=" + Math.round(zain.getHealth()) + "/" + Math.round(zain.getMaxHealth())
             + ", Food=" + ZainResourcePlanner.countAllFood(zain.getBackpack())
+            + ", Wood=" + ZainResourcePlanner.countAllWoodValue(zain.getBackpack())
+            + ", Coal=" + ZainResourcePlanner.countFuel(zain.getBackpack())
             + ", Iron=" + ZainResourcePlanner.countIron(zain.getBackpack())
             + ", Diamonds=" + ZainResourcePlanner.countDiamond(zain.getBackpack())
-            + ", Next steps=" + String.join("; ", upcoming)
-            + ". Reply with ONE short practical 1-sentence survival plan note (max 18 words) in "
-            + data.getLanguagePreference() + ".";
-        String sys = "You are Zain, an experienced Minecraft survival player planning your next moves efficiently. Be concise.";
+            + ", PickTier=" + pickTier
+            + ", Bag=" + filledSlots + "/27"
+            + ", HasHome=" + hasHome
+            + ", NextSteps=" + String.join("; ", upcoming)
+            + ". Reply ONLY with a single JSON object (no markdown): "
+            + "{\"action\":\"mine|craft|farm|explore|store|return_home\",\"target\":\"short_key\",\"count\":4,\"reason\":\"max 12 words\"}.";
+        String sys = "You are Zain's strategic Minecraft survival planner. Propose ONE realistic, safe next objective based strictly on current supplies and tool tier. Output valid JSON only.";
         PLAN_CLIENT.chatAsync(sys, prompt).thenAccept(reply -> {
             if (reply != null && reply.ok() && reply.text() != null && !reply.text().isBlank() && sl.getServer() != null) {
-                String clean = reply.text().replace('\n', ' ').trim();
-                if (clean.length() > 140) clean = clean.substring(0, 140);
-                String finalNote = clean;
-                sl.getServer().execute(() -> data.setIndependentAiNote(finalNote));
+                String raw = reply.text().trim();
+                sl.getServer().execute(() -> {
+                    com.zainai.brain.ZainCognitiveEngine.ValidatedAiPlan accepted =
+                        com.zainai.brain.ZainCognitiveEngine.validateAiPlanProposal(raw, zain, sl, data);
+                    if (accepted != null) {
+                        data.setIndependentAiNote(accepted.action() + " " + accepted.target()
+                            + " x" + accepted.count() + " — " + accepted.reason());
+                    } else {
+                        String clean = raw.replace('\n', ' ').trim();
+                        if (clean.length() > 110) clean = clean.substring(0, 110);
+                        data.setIndependentAiNote("Proposal rejected by local checks: " + clean);
+                    }
+                });
             }
         });
     }
@@ -469,7 +472,7 @@ public final class ZainIndependentPlanner {
         return false;
     }
 
-    private static BlockPos findSafeShelterOrigin(ServerLevel sl, BlockPos base) {
+    public static BlockPos findSafeShelterOrigin(ServerLevel sl, BlockPos base) {
         int[][] offsets = { {3, 3}, {-7, 3}, {3, -7}, {-7, -7}, {5, 0}, {-9, 0} };
         for (int[] off : offsets) {
             BlockPos cand = base.offset(off[0], 0, off[1]);
@@ -516,18 +519,10 @@ public final class ZainIndependentPlanner {
     public static void stopIndependentMode(ZainEntity zain, ServerLevel sl, ZainSavedData data, boolean returnToFollow) {
         data.setIndependentMode(false);
         zain.clearPendingChestTask();
-        if (returnToFollow) {
-            zain.setBehaviourMode(ZainBehaviourMode.AUTONOMOUS);
-            zain.setAutonomousTaskActive(false);
-            zain.setZainState(ZainState.FOLLOW);
-            zain.markOwnerCommandActive(600L);
-            zain.setCurrentTask("Following you");
-        } else {
-            zain.setBehaviourMode(ZainBehaviourMode.AUTONOMOUS);
-            zain.setAutonomousTaskActive(false);
-            zain.setZainState(ZainState.FOLLOW);
-            zain.setCurrentTask("Independent Mode stopped");
-        }
+        zain.setBehaviourMode(ZainBehaviourMode.AUTONOMOUS);
+        String msg = returnToFollow ? "Following you" : "Independent Mode stopped";
+        com.zainai.brain.ZainUnifiedBrainEngine.handleOwnerModeChange(zain, sl, data, returnToFollow, msg);
+        zain.setCurrentTask(msg);
         zain.syncSnapshotToOwner();
     }
 
@@ -544,15 +539,17 @@ public final class ZainIndependentPlanner {
                 ZainResourcePlanner.countAllFood(zain.getBackpack()),
                 ZainInventoryManager.countFilledSlots(zain.getBackpack()),
                 ZainResourcePlanner.getBestToolTierLevel(zain, "pickaxe"));
+        String brainLine = zain == null ? "" : " | " + com.zainai.brain.ZainUnifiedBrainEngine.buildStatusLine(zain.getUUID());
         return String.format(
-            "Independent Mode: %s | Now: %s | Completed steps: %d (Last: %s) | %s | Next: %s%s",
+            "Independent Mode: %s | Now: %s | Completed steps: %d (Last: %s) | %s | Next: %s%s%s",
             active ? "ON" : "OFF",
             cur,
             data.getIndependentCompletedCount(),
             lastDone,
             stats,
             nextList,
-            aiNote
+            aiNote,
+            brainLine
         );
     }
 }

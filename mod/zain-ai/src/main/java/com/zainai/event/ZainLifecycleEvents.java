@@ -46,8 +46,48 @@ public final class ZainLifecycleEvents {
         PENDING_JOIN_TICKS.put(player.getUUID(), 20);
         com.zainai.area.AreaTaskController.syncToPlayer(player);
         com.zainai.entity.ai.ZainTabListManager.syncToPlayer(player);
-        ZainSavedData.get(player.serverLevel()).updateLastKnownOwnerLocation(
+        ZainSavedData loginData = ZainSavedData.get(player.serverLevel());
+        loginData.updateLastKnownOwnerLocation(
             player.blockPosition(), player.level().dimension().location().toString());
+        com.zainai.data.ZainWorldChronicle chronicle = loginData.getChronicle();
+        com.zainai.data.ZainWorldChronicle.WorldIdentity id = chronicle.getIdentity();
+        boolean isOwnerLogin = loginData.getOwnerUuid() == null || loginData.getOwnerUuid().equals(player.getUUID());
+        boolean identityChanged = false;
+        if (isOwnerLogin) {
+            if ("unknown".equals(id.ownerName)) {
+                id.ownerName = player.getGameProfile().getName();
+                identityChanged = true;
+            }
+            if ("unknown".equals(id.preferredLanguage) && loginData.getLanguagePreference() != null && !loginData.getLanguagePreference().isBlank()) {
+                id.preferredLanguage = loginData.getLanguagePreference();
+                identityChanged = true;
+            }
+            if ("unknown".equals(id.gameMode)) {
+                id.gameMode = player.gameMode.getGameModeForPlayer().getName();
+                identityChanged = true;
+            }
+            if ("unknown".equals(id.difficulty)) {
+                id.difficulty = player.serverLevel().getDifficulty().getKey();
+                identityChanged = true;
+            }
+            if ("unknown".equals(id.worldName) && player.serverLevel().getServer() != null) {
+                id.worldName = player.serverLevel().getServer().getWorldData().getLevelName();
+                identityChanged = true;
+            }
+            if ("unknown".equals(id.worldSeed)) {
+                id.worldSeed = String.valueOf(player.serverLevel().getSeed());
+                identityChanged = true;
+            }
+        }
+        if (identityChanged) {
+            loginData.setDirty();
+        }
+        if (!chronicle.getMilestones().isEmpty() || !chronicle.getSessions().isEmpty()) {
+            long worldDay = com.zainai.entity.ai.ZainCampaignManager.getWorldDay(player.serverLevel());
+            String dimId = player.level().dimension().location().toString();
+            String recap = chronicle.buildSessionStartRecap(worldDay, dimId);
+            player.displayClientMessage(net.minecraft.network.chat.Component.literal("§b[Zain] §f" + recap), false);
+        }
     }
 
     @SubscribeEvent
@@ -84,6 +124,8 @@ public final class ZainLifecycleEvents {
             com.zainai.entity.ai.ZainTabListManager.removeFromAll(event.getServer());
         }
         com.zainai.entity.ai.ZainTabListManager.resetSessionState();
+        com.zainai.brain.ZainCognitiveEngine.resetSessionState();
+        com.zainai.brain.ZainUnifiedBrainEngine.resetSessionState();
     }
 
     @SubscribeEvent
@@ -112,6 +154,18 @@ public final class ZainLifecycleEvents {
                 BlockPos dPos = deadPlayer.blockPosition();
                 String dimId = sl.dimension().location().toString();
                 data.recordOwnerDeath(dPos, dimId);
+                long dDay = com.zainai.entity.ai.ZainCampaignManager.getWorldDay(sl);
+                String dCause = event.getSource() != null ? event.getSource().getMsgId() : "unknown";
+                data.getChronicle().appendDeathRecord(
+                    deadPlayer.getGameProfile().getName(),
+                    dDay,
+                    dimId,
+                    dPos.toShortString(),
+                    dCause,
+                    "unknown",
+                    com.zainai.data.ZainWorldChronicle.RecoveryStatus.UNRESOLVED,
+                    "Check waypoint before attempting recovery"
+                );
                 data.addMemory(com.zainai.data.MemoryEntry.Category.ADVENTURE,
                     "Owner fell at " + dPos.toShortString() + " [" + ZainEntity.formatDimensionName(dimId) + "]");
                 deadPlayer.displayClientMessage(
@@ -126,6 +180,32 @@ public final class ZainLifecycleEvents {
                     zain.syncSnapshotToOwner();
                 }
             }
+            return;
+        }
+
+        if (event.getEntity() instanceof ZainEntity deadZain) {
+            ZainSavedData zData = ZainSavedData.get(sl);
+            long zDay = com.zainai.entity.ai.ZainCampaignManager.getWorldDay(sl);
+            String zDim = sl.dimension().location().toString();
+            String zCause = event.getSource() != null ? event.getSource().getMsgId() : "unknown";
+            boolean kept = ZainConfig.COMMON.keepInventoryOnDeath.get();
+            zData.getChronicle().appendDeathRecord(
+                "Zain",
+                zDay,
+                zDim,
+                deadZain.blockPosition().toShortString(),
+                zCause,
+                kept ? "none (keepInventoryOnDeath=true)" : "unknown",
+                kept
+                    ? com.zainai.data.ZainWorldChronicle.RecoveryStatus.RECOVERED
+                    : com.zainai.data.ZainWorldChronicle.RecoveryStatus.UNRESOLVED,
+                kept ? "Gear preserved by backup" : "Recover dropped items at death coordinates"
+            );
+            zData.setDirty();
+            com.zainai.brain.ZainCognitiveEngine.releaseActionLease(deadZain.getUUID(), null, sl.getGameTime(), "companion defeated");
+            com.zainai.brain.ZainCognitiveEngine.flushToSavedData(zData);
+            com.zainai.brain.ZainCognitiveEngine.clearEntityState(deadZain.getUUID());
+            com.zainai.brain.ZainUnifiedBrainEngine.clearEntityState(deadZain.getUUID());
             return;
         }
 
@@ -152,6 +232,8 @@ public final class ZainLifecycleEvents {
             return;
         }
         if (canonical.equals(incoming.getUUID())) {
+            com.zainai.brain.ZainCognitiveEngine.onDimensionChanged(incoming.getUUID(), sl.dimension().location().toString());
+            com.zainai.brain.ZainUnifiedBrainEngine.onDimensionChanged(incoming.getUUID(), sl.dimension().location().toString());
             return;
         }
 
@@ -272,6 +354,7 @@ public final class ZainLifecycleEvents {
         ZainEntity respawned = ZainEntity.spawnAtSafeLocation(targetLevel, owner, anchor, true);
         if (respawned != null) {
             data.clearPendingRespawn();
+            com.zainai.brain.ZainUnifiedBrainEngine.onEntityRespawn(respawned, targetLevel, data);
             respawned.setZainState(ZainState.FOLLOW);
             respawned.setMood(ZainMood.CHEERFUL);
             respawned.triggerEmote(ZainEmote.WAVE);

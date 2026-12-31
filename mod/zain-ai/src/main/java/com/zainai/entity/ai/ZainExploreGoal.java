@@ -32,6 +32,7 @@ public class ZainExploreGoal extends Goal {
     private int torchCooldown = 0;
     private int recordCooldown = 0;
     private int resourceScanCooldown = 0;
+    private int biomeCheckCooldown = 0;
     private int stuckTicks = 0;
     private BlockPos lastPos = BlockPos.ZERO;
     private BlockPos activeDest = null;
@@ -43,13 +44,31 @@ public class ZainExploreGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        return zain.getZainState() == ZainState.EXPLORE;
+        if (zain.getZainState() != ZainState.EXPLORE) return false;
+        if (zain.level() instanceof ServerLevel sl
+            && !com.zainai.brain.ZainUnifiedBrainEngine.isAuthorizedFor(zain.getUUID(), "explore", 40, sl.getGameTime())) {
+            return false;
+        }
+        return true;
     }
 
     @Override
     public void start() {
+        if (zain.level() instanceof ServerLevel sl) {
+            com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+                zain.getUUID(), "explore", 40, "explore:scout", "scout terrain", "discover landmarks/resources", sl.getGameTime(), 800);
+        }
         zain.setMood(ZainMood.CURIOUS);
         zain.setCurrentTask("Exploring nearby surroundings");
+        activeDest = null;
+        stuckTicks = 0;
+    }
+
+    @Override
+    public void stop() {
+        if (zain.level() instanceof ServerLevel sl) {
+            com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "explore", sl.getGameTime(), "exploration stopped");
+        }
         activeDest = null;
         stuckTicks = 0;
     }
@@ -126,6 +145,25 @@ public class ZainExploreGoal extends Goal {
             }
         }
 
+        // Throttled biome discovery check (O(1) lookup every 60 ticks — zero lag)
+        if (biomeCheckCooldown > 0) {
+            biomeCheckCooldown--;
+        } else {
+            biomeCheckCooldown = 60;
+            String dimId = sl.dimension().location().toString();
+            String biomeKey = sl.getBiome(pos).unwrapKey()
+                .map(k -> k.location().getPath())
+                .orElse("");
+            if (!biomeKey.isEmpty()
+                && com.zainai.brain.ZainCognitiveEngine.recordDiscovery(zain, dimId, "biome", biomeKey, pos, gameTime)) {
+                data.addMemory(MemoryEntry.Category.LANDMARK, "Explored biome '" + biomeKey + "' near " + pos.toShortString());
+                data.addJournalEntry(new com.zainai.brain.ZainBrainCore.JournalEntry(
+                    com.zainai.brain.ZainBrainCore.JournalType.DISCOVERY,
+                    "Discovered biome: " + biomeKey, dimId, pos.immutable(), ZainCampaignManager.getWorldDay(sl)));
+                zain.awardSkillXp(SkillType.EXPLORATION, 12, "discovered biome " + biomeKey);
+            }
+        }
+
         // Check for nearby village occasionally (lightweight for low-end PCs)
         if (villageCheckCooldown > 0) {
             villageCheckCooldown--;
@@ -143,6 +181,9 @@ public class ZainExploreGoal extends Goal {
                         com.zainai.brain.ZainBrainCore.JournalType.VILLAGE,
                         "Observed village near " + village.toShortString(), dimId, village, day));
                     com.zainai.brain.ZainBrainCore.completeTaskByObjectiveHint(data, "village", sl);
+                    com.zainai.brain.ZainCognitiveEngine.recordDiscovery(zain, dimId, "structure", "village", village, gameTime);
+                    com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
+                        zain.getUUID(), data, "explore:scout", true, "found village at " + village.toShortString(), gameTime);
                     zain.awardSkillXp(SkillType.EXPLORATION, 35, "discovered a village");
                     zain.awardSkillXp(SkillType.NAVIGATION, 12, "mapped village GPS");
                     zain.addFriendship(10);
@@ -214,7 +255,12 @@ public class ZainExploreGoal extends Goal {
                     if (st.isAir()) {
                         if (dy <= -2 && sl.getBrightness(LightLayer.SKY, p) <= 2 && sl.getBrightness(LightLayer.BLOCK, p) <= 4
                             && ZainOreVisibility.hasLineOfSight(sl, zain, zain.getEyePosition(), p)) {
+                            int before = data.getResourceSpots().size();
                             data.recordResourceSpot("cave", p, gameTime);
+                            if (data.getResourceSpots().size() > before) {
+                                com.zainai.brain.ZainCognitiveEngine.recordDiscovery(
+                                    zain, sl.dimension().location().toString(), "cave", "dark cave entrance", p, gameTime);
+                            }
                         }
                         continue;
                     }
@@ -228,13 +274,22 @@ public class ZainExploreGoal extends Goal {
                     if (!path.contains("_ore")) continue;
                     // STRICT NO X-RAY: only remember ores that are actually exposed & in line-of-sight!
                     if (!ZainOreVisibility.isLegitimatelyVisible(sl, zain, p)) continue;
-                    if (path.contains("diamond_ore")) data.recordResourceSpot("diamond", p, gameTime);
-                    else if (path.contains("iron_ore")) data.recordResourceSpot("iron", p, gameTime);
-                    else if (path.contains("coal_ore")) data.recordResourceSpot("coal", p, gameTime);
-                    else if (path.contains("gold_ore")) data.recordResourceSpot("gold", p, gameTime);
-                    else if (path.contains("copper_ore")) data.recordResourceSpot("copper", p, gameTime);
-                    else if (path.contains("redstone_ore")) data.recordResourceSpot("redstone", p, gameTime);
-                    else if (path.contains("lapis_ore")) data.recordResourceSpot("lapis", p, gameTime);
+                    int beforeOre = data.getResourceSpots().size();
+                    String oreKey = null;
+                    if (path.contains("diamond_ore")) oreKey = "diamond";
+                    else if (path.contains("iron_ore")) oreKey = "iron";
+                    else if (path.contains("coal_ore")) oreKey = "coal";
+                    else if (path.contains("gold_ore")) oreKey = "gold";
+                    else if (path.contains("copper_ore")) oreKey = "copper";
+                    else if (path.contains("redstone_ore")) oreKey = "redstone";
+                    else if (path.contains("lapis_ore")) oreKey = "lapis";
+                    if (oreKey != null) {
+                        data.recordResourceSpot(oreKey, p, gameTime);
+                        if (data.getResourceSpots().size() > beforeOre) {
+                            com.zainai.brain.ZainCognitiveEngine.recordDiscovery(
+                                zain, sl.dimension().location().toString(), "ore", oreKey, p, gameTime);
+                        }
+                    }
                 }
             }
         }

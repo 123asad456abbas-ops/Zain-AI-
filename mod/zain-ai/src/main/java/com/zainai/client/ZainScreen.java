@@ -1,12 +1,10 @@
 package com.zainai.client;
 
 import com.zainai.ai.GeminiConnectionStatus;
-import com.zainai.building.BuildPlan;
 import com.zainai.data.MemoryEntry;
 import com.zainai.data.SkillType;
 import com.zainai.data.ZainPersonality;
 import com.zainai.network.C2SRequestSyncPacket;
-import com.zainai.network.C2SZainBuildActionPacket;
 import com.zainai.network.C2SZainCommandPacket;
 import com.zainai.network.ModNetwork;
 import net.minecraft.client.gui.GuiGraphics;
@@ -68,10 +66,10 @@ public class ZainScreen extends Screen {
     }
 
     private void rebuildTabWidgets() {
-        // 7 compact tabs: Talk, Actions, Build, Memory, Modes, Hub, Key
-        int tabW = 40;
+        // 8 compact tabs: Talk, Actions, Build, Memory, Modes, Hub, Key, Dash (Control Centre)
+        int tabW = 35;
         int gap = 2;
-        int x = left + 4;
+        int x = left + 3;
         addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.talk"),
             b -> switchTab(Tab.TALK)).bounds(x, top + 24, tabW, 18).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.actions"),
@@ -86,6 +84,12 @@ public class ZainScreen extends Screen {
             b -> switchTab(Tab.HUB)).bounds(x + (tabW + gap) * 5, top + 24, tabW, 18).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.key"),
             b -> switchTab(Tab.KEY)).bounds(x + (tabW + gap) * 6, top + 24, tabW, 18).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.zainai.tab.dash"),
+            b -> {
+                if (this.minecraft != null) {
+                    this.minecraft.setScreen(new ZainDashboardScreen(this));
+                }
+            }).bounds(x + (tabW + gap) * 7, top + 24, tabW, 18).build());
 
         switch (activeTab) {
             case TALK -> buildTalkTab();

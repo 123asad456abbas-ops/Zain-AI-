@@ -78,6 +78,9 @@ public class ZainEnchantGoal extends Goal {
         if ("command".equals(progMode)) {
             return false;
         }
+        if (!com.zainai.brain.ZainUnifiedBrainEngine.isAuthorizedFor(zain.getUUID(), "enchant", 54, sl.getGameTime())) {
+            return false;
+        }
         return hasAnyUtilityWork(sl);
     }
 
@@ -92,6 +95,11 @@ public class ZainEnchantGoal extends Goal {
         targetPos = null;
         activeMode = ActionMode.NONE;
         forcedRequest = zain.consumeEnchantRequest();
+        if (zain.level() instanceof ServerLevel sl) {
+            int prio = forcedRequest ? 62 : 54;
+            com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+                zain.getUUID(), "enchant", prio, "enchant:gear", "enchanting/anvil", "enchant or repair gear", sl.getGameTime(), 240);
+        }
     }
 
     @Override
@@ -101,6 +109,7 @@ public class ZainEnchantGoal extends Goal {
         activeMode = ActionMode.NONE;
         forcedRequest = false;
         cooldown = AUTO_COOLDOWN_TICKS;
+        com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "enchant", zain.level().getGameTime(), "enchant/repair finished");
     }
 
     @Override
@@ -190,6 +199,12 @@ public class ZainEnchantGoal extends Goal {
 
         double distSq = zain.distanceToSqr(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5);
         if (distSq > 9.0) {
+            int prio = forcedRequest ? 62 : 54;
+            if (!com.zainai.brain.ZainUnifiedBrainEngine.isNavigationAuthorized(zain.getUUID(), "enchant", prio, sl.getGameTime())) {
+                activeMode = ActionMode.NONE;
+                walkTicks = 200;
+                return;
+            }
             walkTicks++;
             zain.getNavigation().moveTo(targetPos.getX() + 0.5, targetPos.getY(), targetPos.getZ() + 0.5, 1.15D);
             zain.setCurrentTask(activeMode == ActionMode.REPAIR ? "Walking to Anvil to repair gear" : "Walking to Enchanting Table");

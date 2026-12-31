@@ -130,6 +130,9 @@ public class ZainVerticalEscapeGoal extends Goal {
             zain.getZainState().name(),
             zain.getCurrentTask()
         );
+        com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+            zain.getUUID(), "escape", 90, "escape", plan.strategy().name(), "exit pit safely", sl.getGameTime(), 300
+        );
         zain.setMood(ZainMood.FOCUSED);
         zain.setCurrentTask("Escaping pit (" + plan.strategy().name() + ")");
         return true;
@@ -391,6 +394,8 @@ public class ZainVerticalEscapeGoal extends Goal {
 
         // Otherwise stop cleanly, preserve memory, and inform owner once without looping
         data.finishEscape("Escape paused after repeated attempts at " + origin.toShortString());
+        com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(zain.getUUID(), data, "escape:pit", false, "no exit at " + origin.toShortString(), sl.getGameTime());
+        com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "escape", sl.getGameTime(), "escape paused");
         activePlan = null;
         replanCount = 0;
         scanCooldown = 100;
@@ -435,6 +440,8 @@ public class ZainVerticalEscapeGoal extends Goal {
             zain.setCurrentTask("Back on safe ground");
         }
 
+        com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(zain.getUUID(), data, "escape:pit", true, "reached Y=" + safePos.getY(), sl.getGameTime());
+        com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "escape", sl.getGameTime(), "escape complete");
         activePlan = null;
         replanCount = 0;
         progressFailTicks = 0;
@@ -489,6 +496,9 @@ public class ZainVerticalEscapeGoal extends Goal {
     @Override
     public void stop() {
         // Note: do NOT wipe ZainSavedData.escapeActive here so world restarts or brief combat interruptions resume cleanly!
+        if (zain.level() instanceof ServerLevel sl) {
+            com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "escape", sl.getGameTime(), "escape goal stopped");
+        }
         zain.getNavigation().stop();
     }
 }

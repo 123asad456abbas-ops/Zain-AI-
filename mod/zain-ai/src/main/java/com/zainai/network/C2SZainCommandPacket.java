@@ -64,12 +64,26 @@ public final class C2SZainCommandPacket {
         return new C2SZainCommandPacket(buf.readEnum(Action.class), buf.readUtf(256));
     }
 
+    /** Shared server-side permission validator: only companion owner (or op level >= 2) may control Zain. */
+    public static boolean hasControlPermission(ServerPlayer player, ZainSavedData data) {
+        if (player == null) return false;
+        if (data == null || data.getOwnerUuid() == null) return true;
+        return data.getOwnerUuid().equals(player.getUUID()) || player.hasPermissions(2);
+    }
+
     public static void handle(C2SZainCommandPacket msg, Supplier<NetworkEvent.Context> ctxSupplier) {
         NetworkEvent.Context ctx = ctxSupplier.get();
         ctx.enqueueWork(() -> {
             ServerPlayer player = ctx.getSender();
             if (player == null || msg.action == null) return;
             ZainSavedData data = ZainSavedData.get(player.serverLevel());
+            if (!hasControlPermission(player, data)) {
+                player.displayClientMessage(
+                    net.minecraft.network.chat.Component.literal("§c[Zain] §fOnly the companion owner can control Zain AI."),
+                    false
+                );
+                return;
+            }
             ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
             if (zain == null) {
                 if (msg.action != Action.SUMMON && data.isPendingRespawn()) {

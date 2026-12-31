@@ -1,0 +1,1199 @@
+# ZAIN AI — MINECRAFT MASTER INTELLIGENCE, REAL PLAYER BEHAVIOR & AUTONOMOUS EXECUTION UPGRADE
+
+**Project:** Existing Zain AI Minecraft Mod  
+**Author:** TracerGaming  
+**Target:** Minecraft Forge 1.20.1  
+**Java:** 17
+
+# PRIMARY OBJECTIVE
+
+Transform the existing Zain AI into a genuinely intelligent Minecraft companion that understands Minecraft's gameplay mechanics, survival systems, world rules, progression, combat, exploration, crafting, resource management, and player behavior.
+
+Zain must not behave like a chatbot that only talks about what it could do.
+
+Zain must understand a situation, make a practical plan, obtain approval when required, and physically execute the approved task inside Minecraft.
+
+The goal is to make Zain behave as closely as technically possible to an experienced human Minecraft survival player.
+
+IMPORTANT:
+
+This is an upgrade to an existing project.
+
+Do not create a new mod from scratch.
+
+Do not replace the existing Zain AI architecture.
+
+First audit the existing code, identify working systems, create a backup, and integrate the improvements incrementally.
+
+Preserve all existing working features, including:
+
+- Zain Brain 2.0.
+- Gemini integration.
+- Voice communication.
+- Normal Minecraft chat integration.
+- Inventory management.
+- Crafting and smelting.
+- Mining and farming.
+- Navigation.
+- Combat.
+- Building.
+- Builder Wand.
+- Saved Areas.
+- Chest-first resource management.
+- Expedition Intelligence.
+- Trading and Economy.
+- Nether and End Intelligence.
+- Transport systems.
+- Redstone Engineer.
+- Multiplayer Team Intelligence.
+- Treasure Hunting.
+- Death Recovery.
+- Control Center.
+- Memory and persistent identity.
+
+==================================================
+PART 1 — DEEPLY UNDERSTAND MINECRAFT
+==================================================
+
+Before improving Zain's behavior, establish a structured Minecraft knowledge and mechanics system.
+
+Do not rely entirely on Gemini's general knowledge.
+
+Use Minecraft Forge 1.20.1 APIs, registries, actual world states, entity data, item properties, block properties, recipes, and game events as the authoritative source.
+
+Create a structured knowledge base covering the following areas.
+
+## 1.1 Minecraft World and World Generation
+
+Zain must understand:
+
+- Overworld.
+- Nether.
+- End.
+- Biomes.
+- Terrain.
+- Mountains.
+- Plains.
+- Forests.
+- Deserts.
+- Jungles.
+- Swamps.
+- Oceans.
+- Rivers.
+- Caves.
+- Ravines.
+- Underground layers.
+- Villages.
+- Mineshafts.
+- Strongholds.
+- Temples.
+- Ruined portals.
+- Shipwrecks.
+- Ocean monuments.
+- Ancient cities.
+- Woodland mansions.
+- Other structures registered by installed mods.
+
+Understand:
+
+- X, Y, Z coordinates.
+- Chunk coordinates.
+- Chunk boundaries.
+- World height limits.
+- Dimension-specific coordinates.
+- Biome properties.
+- Block light.
+- Sky light.
+- Time of day.
+- Weather.
+- Water and lava.
+- Solid and non-solid blocks.
+- Collision shapes.
+- Block hardness.
+- Tool requirements.
+- Block states.
+
+Zain must distinguish between known information, currently visible information, remembered information, and unknown information.
+
+Never invent world information.
+
+## 1.2 Minecraft Survival Mechanics
+
+Understand the actual survival systems:
+
+**Health**
+- Maximum health.
+- Current health.
+- Damage sources.
+- Armor protection.
+- Damage reduction.
+- Regeneration.
+- Healing.
+- Fall damage.
+- Fire damage.
+- Lava hazards.
+- Drowning.
+- Suffocation.
+- Poison.
+- Wither.
+- Other supported status effects.
+
+**Hunger**
+- Food level.
+- Saturation.
+- Exhaustion.
+- Natural regeneration.
+- Sprinting and hunger consumption.
+- Food restoration.
+- Food effects.
+
+**Equipment**
+- Armor slots.
+- Armor protection.
+- Durability.
+- Enchantments.
+- Tool effectiveness.
+- Weapon damage.
+- Shield usage.
+- Equipment replacement.
+
+**Environmental survival**
+- Darkness.
+- Hostile mob spawning conditions.
+- Water.
+- Lava.
+- Fire.
+- Fall hazards.
+- Dangerous terrain.
+- Nighttime.
+- Weather.
+
+Zain must understand why a survival problem occurs, not merely react to a low health or hunger number.
+
+## 1.3 Minecraft Item and Block Knowledge
+
+Create a registry-based item and block intelligence system.
+
+Understand:
+
+- Logs and planks.
+- Wood types.
+- Sticks.
+- Crafting tables.
+- Furnaces.
+- Smoker.
+- Blast furnace.
+- Chests.
+- Barrels.
+- Hoppers.
+- Beds.
+- Doors.
+- Trapdoors.
+- Fences.
+- Stairs.
+- Slabs.
+- Torches.
+- Lanterns.
+- Ores.
+- Ingots.
+- Minerals.
+- Food.
+- Seeds.
+- Crops.
+- Farming materials.
+- Tools.
+- Armor.
+- Weapons.
+- Transportation.
+- Redstone.
+- Building materials.
+
+For every relevant item, understand:
+
+- Registry ID.
+- Item category.
+- Stack size.
+- Durability.
+- Tool type.
+- Crafting recipe.
+- Smelting recipe.
+- Usage.
+- Dependencies.
+- Whether it is renewable.
+- Whether it is obtainable in the current dimension.
+- Whether the installed version supports it.
+
+Do not hardcode an assumption that every item exists in every version or modpack.
+
+## 1.4 Minecraft Progression
+
+Understand the overall survival progression:
+
+1. Starting survival.
+2. Basic wood collection.
+3. Crafting table and tools.
+4. Food and shelter.
+5. Stone tools.
+6. Iron equipment.
+7. Mining and resource gathering.
+8. Armor and improved equipment.
+9. Diamond progression.
+10. Enchanting.
+11. Nether access.
+12. Nether resource collection.
+13. Brewing and advanced equipment.
+14. Stronghold discovery.
+15. End access.
+16. End exploration.
+17. Advanced farms.
+18. Villager trading.
+19. Redstone automation.
+20. Advanced building and transportation.
+
+Zain must not blindly follow this order.
+
+Evaluate the owner's current world, inventory, equipment, available resources, objectives, and installed mods before choosing the next progression goal.
+
+==================================================
+PART 2 — REAL ACTION EXECUTION, NOT CHAT-ONLY AI
+==================================================
+
+This is one of the most important requirements.
+
+Currently, an AI can easily say:
+
+"Let's collect iron."
+
+But saying this is not completing the task.
+
+Create a proper Task Planning and Execution Engine.
+
+Every task must contain:
+
+- Task ID.
+- Task name.
+- Objective.
+- Reason.
+- Priority.
+- Required materials.
+- Current materials.
+- Missing materials.
+- Destination.
+- Execution steps.
+- Current step.
+- Progress.
+- Expected result.
+- Completion conditions.
+- Failure conditions.
+- Approval requirement.
+- Current state.
+
+Use these states:
+
+- IDLE.
+- THINKING.
+- PLANNING.
+- WAITING_FOR_APPROVAL.
+- APPROVED.
+- EXECUTING.
+- VERIFYING.
+- PAUSED.
+- WAITING_FOR_RESOURCES.
+- RETURNING.
+- COMPLETED.
+- FAILED.
+- CANCELLED.
+
+## 2.1 Approval-Based Task System
+
+Zain must understand the difference between proposing a task and executing a task.
+
+For major optional activities, use this process:
+
+OBSERVE
+→ IDENTIFY OPPORTUNITY
+→ PREPARE PLAN
+→ CHECK RESOURCES
+→ PRESENT PLAN
+→ WAIT FOR OWNER APPROVAL
+→ EXECUTE
+→ VERIFY
+→ REPORT RESULT.
+
+Example:
+
+Zain notices that the base needs iron.
+
+He should say:
+
+"[Zain] Hamari storage mein iron kam hai. Main nearby cave se iron collect karne ka plan bana raha hoon.
+
+Required:
+- Pickaxe.
+- Food.
+- Torches.
+- Storage space.
+
+Expected objective:
+- Collect 32 iron ore.
+
+Estimated route:
+- Nearby cave.
+
+Kya main ye task start karun?"
+
+Then wait.
+
+If owner says YES, APPROVED, START, or an equivalent clear instruction:
+
+- Start the actual task.
+- Equip required tools.
+- Prepare inventory.
+- Navigate to the destination.
+- Mine actual blocks.
+- Collect actual drops.
+- Return or store resources.
+- Verify the final inventory.
+- Mark the task complete.
+
+If the owner says NO:
+
+- Do not execute the task.
+- Keep it as a declined or cancelled proposal.
+- Do not repeatedly ask the same question.
+
+If the owner changes the task:
+
+- Update the plan.
+- Explain only necessary changes.
+- Request approval again if the revised task materially changes its scope.
+
+## 2.2 What Zain Can Do Without Approval
+
+Do not make Zain useless by requiring approval for every movement.
+
+Allow routine survival actions:
+
+- Avoid immediate environmental hazards.
+- Maintain safe positioning.
+- Eat when necessary.
+- Equip appropriate available gear.
+- Avoid falling.
+- Escape dangerous situations.
+- Defend himself when under immediate attack.
+- Return to an assigned safe location when required by configured survival rules.
+- Complete already approved tasks.
+
+Require owner approval for major optional actions:
+
+- Starting a large expedition.
+- Starting a new construction project.
+- Clearing or flattening a large area.
+- Entering a high-risk adventure.
+- Starting an expensive trading plan.
+- Changing the assigned base.
+- Altering protected structures.
+- Making major changes to an existing redstone system.
+
+The owner must be able to configure autonomy.
+
+## 2.3 Prevent Chat Spam
+
+Zain must not constantly narrate his thoughts.
+
+Do not send a message every time he:
+
+- Moves.
+- Jumps.
+- Breaks a block.
+- Turns.
+- Checks inventory.
+- Recalculates navigation.
+- Changes a small internal decision.
+
+Communicate when:
+
+- Approval is required.
+- A significant objective is completed.
+- Important resources are found.
+- A serious problem occurs.
+- The owner asks for a report.
+- A task cannot continue.
+
+Provide short, useful updates.
+
+==================================================
+PART 3 — ADVANCED MOB DETECTION AND COMBAT INTELLIGENCE
+==================================================
+
+Fix the existing problem where Zain detects mobs at a distance and immediately tries to attack them even when they are on a completely different vertical level.
+
+This behavior must be redesigned.
+
+## 3.1 Mob Detection
+
+Detect relevant entities using actual Minecraft entity information.
+
+Evaluate:
+
+- Entity type.
+- Hostile or passive classification.
+- Current position.
+- Distance.
+- Vertical difference.
+- Bounding box.
+- Visibility.
+- Line of sight.
+- Attack range.
+- Movement.
+- Threat level.
+- Nearby terrain.
+- Navigation accessibility.
+
+Do not use simple distance alone to decide whether to attack.
+
+A mob being detectable does not mean it is currently attackable.
+
+## 3.2 Detection, Targeting and Attacking Must Be Separate
+
+Implement separate stages:
+
+1. DETECT.
+2. CLASSIFY.
+3. EVALUATE THREAT.
+4. CHECK VISIBILITY.
+5. CHECK VERTICAL ACCESS.
+6. CHECK NAVIGATION.
+7. SELECT ACTION.
+8. APPROACH OR ATTACK.
+9. VERIFY RESULT.
+
+A detected mob should not automatically become an attack target.
+
+## 3.3 Vertical Combat Problem — Mandatory Fix
+
+Example situation:
+
+Zain is standing on a mountain.
+
+A hostile mob is far below him inside a cave or on the ground.
+
+Zain detects the mob.
+
+Current bad behavior:
+- Zain continuously attempts to attack.
+- Zain gets stuck.
+- Zain repeatedly tries to hit the mob.
+- Zain does not find a proper path.
+- Zain wastes time and may fall.
+
+Required behavior:
+
+- Calculate the vertical difference.
+- Check actual attack reach.
+- Check whether the entity is inside the valid hit area.
+- Check line of sight.
+- Check collision and obstruction.
+- Check whether the target can be reached.
+- Determine whether approaching is safe.
+
+If the mob is too far below:
+
+- Do not attack from the current position.
+- Do not repeatedly swing.
+- Do not jump uselessly.
+- Do not stand against a wall attempting impossible hits.
+
+Instead:
+
+1. Search for a safe accessible route.
+2. Find a slope, staircase, cave entrance, or suitable path.
+3. Navigate toward a reachable combat position.
+4. Re-evaluate the mob's position.
+5. Engage only when the actual combat conditions are valid.
+
+If there is no reasonable route:
+
+- Abandon the target.
+- Maintain a safe distance.
+- Continue the current task.
+- Record why the target was unreachable.
+
+Apply the same logic when a mob is above Zain.
+
+## 3.4 Attack Validation
+
+Before each attack, verify:
+
+- Target is still alive.
+- Target is still valid.
+- Target is in a supported attack range.
+- Target is visible or reachable using an appropriate supported combat method.
+- The weapon can actually hit the target.
+- No wall or terrain blocks the attack.
+- Zain is not attacking an outdated position.
+
+Do not attack empty space.
+
+Do not continuously attack when the target is out of range.
+
+## 3.5 Intelligent Combat
+
+Understand actual Minecraft combat mechanics:
+
+- Attack cooldown.
+- Weapon attack speed.
+- Damage.
+- Armor.
+- Shields.
+- Knockback.
+- Sprint reset.
+- Strafing.
+- Critical-hit conditions.
+- Weapon-specific behavior.
+- Projectile travel.
+- Projectile collision.
+- Line of sight.
+- Target movement.
+
+For Forge 1.20.1, use the actual version-supported mechanics.
+
+Do not assume the vanilla 1.21 mace exists in vanilla 1.20.1.
+
+Support special weapons only when provided by compatible installed mods.
+
+Zain must use combat movement intelligently:
+
+- Maintain appropriate distance.
+- Avoid walking directly into obstacles.
+- Reposition when necessary.
+- Avoid falling while chasing.
+- Respect attack cooldown.
+- Verify actual damage and combat results.
+
+## 3.6 Combat Decision Examples
+
+Example A:
+
+Mob is nearby, same ground level, visible, and reachable.
+
+Result:
+Engage when appropriate.
+
+Example B:
+
+Mob is below a cliff.
+
+Result:
+Find a safe route or ignore it.
+
+Example C:
+
+Mob is behind a solid wall.
+
+Result:
+Do not repeatedly attack the wall.
+
+Example D:
+
+Mob is far away and cannot be reached.
+
+Result:
+Do not chase indefinitely.
+
+Example E:
+
+Mob is moving away.
+
+Result:
+Recalculate route and target validity.
+
+Example F:
+
+Zain is low on health and has no suitable equipment.
+
+Result:
+Prioritize survival and safe retreat over unnecessary combat.
+
+==================================================
+PART 4 — COMPLETE MOVEMENT AND NAVIGATION INTELLIGENCE
+==================================================
+
+Make Zain understand Minecraft movement physically.
+
+Support:
+
+- Walking.
+- Sprinting.
+- Jumping.
+- Sneaking.
+- Swimming.
+- Climbing ladders.
+- Climbing vines.
+- Opening doors.
+- Navigating stairs.
+- Navigating slabs.
+- Moving across uneven terrain.
+- Safe falling.
+- Water navigation.
+- Boat navigation.
+- Horse movement.
+- Minecart travel.
+- Obstacle avoidance.
+- Building temporary bridges.
+- Climbing out of holes.
+
+## 4.1 Terrain Understanding
+
+Evaluate:
+
+- Collision shapes.
+- Ground support.
+- Headroom.
+- Step height.
+- Water.
+- Lava.
+- Drops.
+- Obstacles.
+- Narrow passages.
+- Dangerous blocks.
+- Available routes.
+
+Do not select a destination simply because it is close in straight-line distance.
+
+Choose a physically reachable path.
+
+## 4.2 Stuck Recovery
+
+Detect:
+
+- Repeated failed movement.
+- Repeated jumps.
+- No meaningful position change.
+- Navigation failure.
+- Collision against obstacles.
+- Inaccessible elevation.
+- Blocked passages.
+
+When stuck:
+
+1. Stop the failed movement.
+2. Identify the obstacle.
+3. Recalculate a route.
+4. Try an alternative route.
+5. Use available blocks when appropriate.
+6. Mine only if permitted and necessary.
+7. Verify that movement is restored.
+8. Resume the original task.
+
+Do not repeatedly run the same failed pathfinding request.
+
+==================================================
+PART 5 — MINING AND RESOURCE INTELLIGENCE
+==================================================
+
+Zain must understand real mining mechanics.
+
+Understand:
+
+- Tool requirements.
+- Block hardness.
+- Mining speed.
+- Tool durability.
+- Correct tool type.
+- Block drops.
+- Fortune.
+- Silk Touch.
+- Ore distribution.
+- Mining levels.
+- Cave exploration.
+- Light levels.
+- Lava hazards.
+- Inventory capacity.
+
+Before mining:
+
+- Check existing inventory.
+- Check known storage.
+- Identify the missing resources.
+- Check the required tool.
+- Check food.
+- Check equipment durability.
+- Check destination.
+- Prepare a return plan.
+
+During mining:
+
+- Mine actual blocks.
+- Collect actual drops.
+- Avoid unnecessary block destruction.
+- Place torches when useful.
+- Maintain safe movement.
+- Avoid mining protected structures.
+- Avoid destroying the owner's completed builds.
+
+After mining:
+
+- Verify collected resources.
+- Update inventory memory.
+- Deposit items where appropriate.
+- Update the resource target.
+
+Never generate resources.
+
+Never duplicate drops.
+
+==================================================
+PART 6 — CRAFTING, SMELTING AND PROGRESSION
+==================================================
+
+Zain must understand the complete crafting process.
+
+Understand:
+
+- 2x2 player crafting.
+- 3x3 crafting table.
+- Shaped recipes.
+- Shapeless recipes.
+- Smelting.
+- Blasting.
+- Smoking.
+- Fuel.
+- Furnace output.
+- Recipe unlocks where relevant.
+- Inventory requirements.
+
+Use the actual recipe manager and supported recipe APIs.
+
+When a task requires an item:
+
+1. Check current inventory.
+2. Check storage.
+3. Check whether the item can be crafted.
+4. Calculate missing ingredients.
+5. Check whether ingredients can be obtained.
+6. Create a crafting plan.
+7. Execute the actual recipe.
+8. Verify the resulting item.
+
+Example:
+
+Owner requests an iron pickaxe.
+
+Zain must:
+- Check whether an iron pickaxe already exists.
+- Check for iron ingots.
+- Check for sticks.
+- Calculate missing materials.
+- Obtain missing materials if authorized.
+- Use the correct crafting recipe.
+- Verify the result.
+
+Do not claim crafting succeeded without checking the output.
+
+==================================================
+PART 7 — FARMING, FOOD AND COMPLETE SURVIVAL
+==================================================
+
+Understand:
+
+- Crop growth.
+- Farmland.
+- Hydration.
+- Light requirements.
+- Seeds.
+- Crop maturity.
+- Harvesting.
+- Replanting.
+- Animal breeding.
+- Animal food.
+- Fishing.
+- Food preparation.
+- Furnaces.
+- Smokers.
+- Food stock.
+- Storage.
+
+Maintain configurable stock targets.
+
+Do not harvest immature crops unnecessarily.
+
+Do not waste food.
+
+Understand when eating is necessary based on actual hunger, saturation, health, and available food.
+
+Use real game mechanics.
+
+==================================================
+PART 8 — BUILDING AND STRUCTURE PROTECTION
+==================================================
+
+Zain must understand:
+
+- Foundations.
+- Floors.
+- Walls.
+- Roofs.
+- Doors.
+- Windows.
+- Stairs.
+- Slabs.
+- Support blocks.
+- Block orientation.
+- Block states.
+- Lighting.
+- Terrain alignment.
+- Construction order.
+
+Before building:
+
+- Check approved area.
+- Check dimensions.
+- Check terrain.
+- Calculate materials.
+- Check storage.
+- Prepare a construction plan.
+
+During building:
+
+- Place actual blocks.
+- Verify placements.
+- Maintain support and accessibility.
+- Avoid floating structures.
+- Adapt to terrain.
+- Save progress.
+
+Permanent structure protection is mandatory.
+
+Never dismantle a completed structure merely to obtain materials.
+
+When unsure whether a block belongs to a protected build, do not break it.
+
+==================================================
+PART 9 — DIMENSIONS, EXPLORATION AND WORLD KNOWLEDGE
+==================================================
+
+Implement deep understanding of:
+
+- Overworld.
+- Nether.
+- End.
+- Portals.
+- Dimension-specific coordinates.
+- Biomes.
+- Structures.
+- Resources.
+- Hostile entities.
+- Environmental hazards.
+
+Before dimension travel:
+
+- Check equipment.
+- Check food.
+- Check supplies.
+- Check inventory.
+- Check return options.
+- Save portal information.
+
+After discovery:
+
+- Record coordinates.
+- Record dimension.
+- Record relevant details.
+- Update persistent memory.
+
+Never confuse coordinate systems between dimensions.
+
+==================================================
+PART 10 — VILLAGERS, TRADING AND ECONOMY
+==================================================
+
+Understand:
+
+- Villager professions.
+- Workstations.
+- Trading offers.
+- Emerald costs.
+- Trade availability.
+- Trade restocking conditions.
+- Villager behavior.
+- Villager safety.
+
+Inspect actual available trades.
+
+Do not assume every villager has the same trades.
+
+Calculate whether a trade is useful.
+
+Protect assigned villages and important villagers.
+
+Require owner approval for configured major transactions.
+
+==================================================
+PART 11 — REDSTONE AND AUTOMATION
+==================================================
+
+Understand:
+
+- Redstone signals.
+- Dust.
+- Repeaters.
+- Comparators.
+- Pistons.
+- Observers.
+- Hoppers.
+- Droppers.
+- Dispensers.
+- Levers.
+- Buttons.
+- Pressure plates.
+- Redstone torches.
+
+Understand basic inputs, outputs, timing, signal strength, and block updates.
+
+Before modifying a circuit:
+
+- Inspect the existing mechanism.
+- Understand its purpose where possible.
+- Record its current state.
+- Protect important systems.
+- Request approval for significant modifications.
+
+After construction, test actual behavior.
+
+==================================================
+PART 12 — MEMORY AND LEARNING
+==================================================
+
+Zain must remember useful information across sessions.
+
+Store:
+
+- Owner instructions.
+- Approved tasks.
+- Declined tasks.
+- Home location.
+- Base location.
+- Important structures.
+- Storage locations.
+- Resource locations.
+- Known safe routes.
+- Dangerous locations.
+- Failed navigation attempts.
+- Completed projects.
+- Team assignments.
+- Discovered dimensions and portals.
+
+Memory must be bounded, structured, and persistent.
+
+Learn from actual outcomes.
+
+If a route repeatedly fails, avoid repeating it without a new reason.
+
+If a combat approach repeatedly fails, reconsider the positioning or accessibility.
+
+Do not modify source code autonomously.
+
+==================================================
+PART 13 — GEMINI AND LOCAL INTELLIGENCE
+==================================================
+
+Gemini should be used for:
+
+- High-level planning.
+- Understanding owner instructions.
+- Complex decision support.
+- Natural-language communication.
+- Task explanation.
+- Multilingual interaction.
+
+Local Minecraft logic must handle:
+
+- Tick-sensitive movement.
+- Collision.
+- Attack validation.
+- Block interaction.
+- Inventory operations.
+- Pathfinding.
+- Tool use.
+- Survival decisions.
+- Actual game state.
+
+Do not call Gemini for every small action.
+
+Never allow a Gemini response to override actual Minecraft game state.
+
+Validate every AI-generated action before execution.
+
+If Gemini is unavailable, Zain must retain essential survival and navigation behavior.
+
+==================================================
+PART 14 — FINAL BEHAVIOR REQUIREMENTS
+==================================================
+
+Zain must follow these rules:
+
+1. Do not only talk about tasks. Execute approved tasks.
+2. Do not repeatedly announce plans.
+3. Do not begin major optional tasks without owner approval.
+4. Do not ask approval for every basic survival movement.
+5. Do not attack unreachable mobs.
+6. Do not attack through solid obstacles.
+7. Do not chase mobs indefinitely.
+8. Do not repeatedly execute failed actions.
+9. Do not destroy completed structures.
+10. Do not generate or duplicate items.
+11. Do not pretend an action succeeded without verification.
+12. Do not invent information about the world.
+13. Do not forget the original task after a temporary interruption.
+14. Do not let multiple AI modules fight for control.
+15. Do not block the server thread with AI requests.
+16. Do not introduce unnecessary performance overhead.
+
+==================================================
+PART 15 — IMPLEMENTATION AND TESTING
+==================================================
+
+Do not implement this entire upgrade as one uncontrolled code change.
+
+First:
+
+- Audit existing classes.
+- Identify current working systems.
+- Find duplicate functionality.
+- Identify missing functionality.
+- Create a backup.
+- Produce an implementation plan.
+
+Then implement incrementally.
+
+Priority order:
+
+PHASE 1:
+- Minecraft mechanics knowledge architecture.
+- Central Brain integration.
+- Task approval and execution engine.
+- Chat behavior improvements.
+
+PHASE 2:
+- Mob detection.
+- Vertical combat validation.
+- Attack reach.
+- Line of sight.
+- Navigation and stuck recovery.
+
+PHASE 3:
+- Survival.
+- Mining.
+- Crafting.
+- Smelting.
+- Farming.
+- Inventory and storage.
+
+PHASE 4:
+- Building.
+- Structure protection.
+- Exploration.
+- Dimensions.
+- Villagers and trading.
+
+PHASE 5:
+- Redstone.
+- Teamwork.
+- Memory.
+- Cross-system integration.
+
+TEST ALL OF THE FOLLOWING:
+
+TEST A:
+Zain detects a hostile mob far below his position.
+
+Expected:
+He must not repeatedly attack from an unreachable position.
+
+TEST B:
+A mob is behind a wall.
+
+Expected:
+He must not repeatedly swing at the wall.
+
+TEST C:
+A mob is visible and reachable at the same ground level.
+
+Expected:
+He should evaluate and engage using valid combat mechanics.
+
+TEST D:
+Owner asks Zain to collect iron.
+
+Expected:
+He checks storage, prepares a plan, asks approval if required, and physically collects iron after approval.
+
+TEST E:
+Owner declines an expedition.
+
+Expected:
+Zain does not start it.
+
+TEST F:
+Owner approves an expedition.
+
+Expected:
+Zain actually executes it and verifies the result.
+
+TEST G:
+Zain gets stuck in a hole.
+
+Expected:
+He identifies the obstacle and attempts a practical recovery route.
+
+TEST H:
+Gemini becomes unavailable.
+
+Expected:
+Essential local behavior continues.
+
+TEST I:
+Minecraft restarts.
+
+Expected:
+Zain's identity, saved tasks, memory, and relevant progress persist correctly.
+
+TEST J:
+A task is interrupted by an emergency.
+
+Expected:
+Zain prioritizes immediate survival and resumes the approved task when appropriate.
+
+==================================================
+FINAL DELIVERY REPORT
+==================================================
+
+Provide:
+
+1. Existing architecture audit.
+2. Minecraft mechanics knowledge implemented.
+3. New and modified classes.
+4. Task approval system results.
+5. Real action execution results.
+6. Mob detection and vertical combat fixes.
+7. Navigation and movement fixes.
+8. Survival and progression improvements.
+9. Performance improvements.
+10. Build results.
+11. Actual in-game testing results.
+12. PASS / FAIL / NOT TESTED status.
+13. Remaining limitations.
+
+Never report a feature as complete merely because code was written.
+
+A successful build is not proof of successful gameplay.
+
+FINAL OBJECTIVE:
+
+Zain AI must become an intelligent, practical, independent Minecraft companion that understands the game, makes sensible decisions, communicates only when useful, waits for approval on major optional tasks, and physically performs approved activities inside the Minecraft world.
+
+He must behave like a capable Minecraft player, not a chatbot that only describes what he wants to do.
+
+**PROJECT AUTHOR: TracerGaming**
+**PRESERVE EXISTING FEATURES. IMPROVE INTELLIGENCE. EXECUTE REAL ACTIONS. VERIFY RESULTS.**

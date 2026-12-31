@@ -7,7 +7,6 @@ import com.zainai.config.ZainConfig;
 import com.zainai.data.MemoryEntry;
 import com.zainai.data.SkillSet;
 import com.zainai.data.SkillType;
-import com.zainai.data.ZainPersonality;
 import com.zainai.data.ZainSavedData;
 import com.zainai.entity.ai.ActionCooldownTracker;
 import com.zainai.entity.ai.ZainAreaWorkGoal;
@@ -1985,6 +1984,8 @@ public class ZainEntity extends PathfinderMob {
     public void remove(RemovalReason reason) {
         if (!this.level().isClientSide && this.level() instanceof ServerLevel sl) {
             releaseForcedChunkTicket(sl);
+            com.zainai.brain.ZainCognitiveEngine.clearEntityState(this.getUUID());
+            com.zainai.brain.ZainUnifiedBrainEngine.clearEntityState(this.getUUID());
         }
         super.remove(reason);
     }
@@ -1995,6 +1996,10 @@ public class ZainEntity extends PathfinderMob {
             releaseForcedChunkTicket(sl);
             com.zainai.entity.ai.ZainTabListManager.removeFromAll(sl.getServer());
             ZainSavedData data = ZainSavedData.get(sl);
+            com.zainai.brain.ZainCognitiveEngine.releaseActionLease(this.getUUID(), null, sl.getGameTime(), "companion defeated");
+            com.zainai.brain.ZainCognitiveEngine.flushToSavedData(data);
+            com.zainai.brain.ZainCognitiveEngine.clearEntityState(this.getUUID());
+            com.zainai.brain.ZainUnifiedBrainEngine.clearEntityState(this.getUUID());
             boolean keep = ZainConfig.COMMON.keepInventoryOnDeath.get() || data.isIndependentMode();
             // Never lose staged crafting-table items when Zain dies
             reclaimStagedCraftJobs(keep);

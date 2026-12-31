@@ -47,8 +47,27 @@ public class ZainSurviveGoal extends Goal {
     }
 
     @Override
+    public void start() {
+        if (zain.level() instanceof net.minecraft.server.level.ServerLevel sl) {
+            com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+                zain.getUUID(), "survive", 100, "survive:emergency", "self", "stabilize health/hazards", sl.getGameTime(), 200);
+        }
+    }
+
+    @Override
+    public void stop() {
+        if (zain.level() instanceof net.minecraft.server.level.ServerLevel sl) {
+            com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "survive", sl.getGameTime(), "survival goal ended");
+        }
+    }
+
+    @Override
     public void tick() {
         Level level = zain.level();
+        if (level instanceof net.minecraft.server.level.ServerLevel sl) {
+            com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+                zain.getUUID(), "survive", 100, "survive:emergency", "self", "stabilize health/hazards", sl.getGameTime(), 200);
+        }
 
         // 1. Escape lava / fire
         if (zain.isInLava() || zain.isOnFire()) {

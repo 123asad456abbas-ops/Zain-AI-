@@ -34,6 +34,9 @@ import net.minecraft.world.phys.Vec3;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Advanced Human-Like PvP & Survival Combat Goal:
@@ -58,6 +61,9 @@ public class ZainCombatGoal extends Goal {
     private int weaponSwapCooldown = 0;
     private int healCooldown = 0;
     private int retreatLogCooldown = 0;
+    private int unreachableTicks = 0;
+    private double bestApproachDist = Double.MAX_VALUE;
+    private final Map<UUID, Long> unreachableMobCooldowns = new ConcurrentHashMap<>();
 
     public ZainCombatGoal(ZainEntity zain) {
         this.zain = zain;
@@ -66,16 +72,26 @@ public class ZainCombatGoal extends Goal {
 
     @Override
     public boolean canUse() {
+        long nowTick = zain.level().getGameTime();
+        com.zainai.brain.ZainUnifiedBrainEngine.TaskAuthorization cur =
+            com.zainai.brain.ZainUnifiedBrainEngine.getActiveAuthorization(zain.getUUID(), nowTick);
+        if (cur != null && "survive".equals(cur.executionOwner())
+            && (zain.isInLava() || zain.isOnFire() || (zain.isInWater() && zain.getAirSupply() < 80))) {
+            return false;
+        }
         LivingEntity forced = zain.getForcedCombatTarget();
-        if (forced != null && forced.isAlive()) {
-            this.target = forced;
-            return true;
+        if (forced != null && forced.isAlive() && !isMobCoolingDown(forced.getUUID(), nowTick)) {
+            ThreatEvaluator.CombatAccess acc = ThreatEvaluator.evaluateAccess(zain, forced, true);
+            if (acc.canEngage() || forced instanceof EnderDragon || forced instanceof WitherBoss) {
+                this.target = forced;
+                return true;
+            }
         }
         if (zain.getZainState() == ZainState.STAY && zain.getLastHurtByMob() == null && !zain.isProtectMode()) return false;
         Player owner = zain.getOwnerPlayer();
         double radius = zain.isProtectMode() ? 22.0 : 16.0;
         LivingEntity threat = ThreatEvaluator.findHighestPriorityThreat(zain, owner, radius);
-        if (threat == null) return false;
+        if (threat == null || isMobCoolingDown(threat.getUUID(), nowTick)) return false;
         this.target = threat;
         return true;
     }
@@ -83,10 +99,49 @@ public class ZainCombatGoal extends Goal {
     @Override
     public boolean canContinueToUse() {
         if (target != null && target.isAlive()) {
-            float maxDist = (target instanceof EnderDragon || target instanceof WitherBoss) ? 72.0f : 28.0f;
+            if (unreachableTicks > 65) return false;
+            float maxDist = (target instanceof EnderDragon || target instanceof WitherBoss) ? 72.0f : 26.0f;
             if (zain.distanceTo(target) < maxDist) return true;
         }
         return lootPickupPos != null && lootWaitTicks > 0;
+    }
+
+    private boolean isMobCoolingDown(UUID mobId, long nowTick) {
+        Long until = unreachableMobCooldowns.get(mobId);
+        if (until == null) return false;
+        if (nowTick >= until) {
+            unreachableMobCooldowns.remove(mobId);
+            return false;
+        }
+        return true;
+    }
+
+    private void abandonUnreachableTarget(ServerLevel sl, String reason, long nowTick) {
+        if (target != null) {
+            unreachableMobCooldowns.entrySet().removeIf(e -> nowTick >= e.getValue());
+            unreachableMobCooldowns.put(target.getUUID(), nowTick + 200L);
+            if (unreachableMobCooldowns.size() > 64) {
+                unreachableMobCooldowns.entrySet().removeIf(e -> nowTick >= e.getValue());
+                if (unreachableMobCooldowns.size() > 64) {
+                    var it = unreachableMobCooldowns.keySet().iterator();
+                    if (it.hasNext()) { it.next(); it.remove(); }
+                }
+            }
+            ZainDecisionCycle.recordDecision(
+                zain.getUUID(), ZainSavedData.get(sl), ZainDecisionCycle.Phase.VERIFY, "combat:abandon",
+                "Abandoned unreachable " + target.getType().getDescription().getString() + " (" + reason + ")"
+            );
+            com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
+                zain.getUUID(), ZainSavedData.get(sl), "combat:" + MinecraftGameKnowledge.getOpponentCategoryKey(target),
+                false, reason, nowTick
+            );
+        }
+        com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "combat", nowTick, reason);
+        zain.getNavigation().stop();
+        zain.setTarget(null);
+        target = null;
+        unreachableTicks = 0;
+        bestApproachDist = Double.MAX_VALUE;
     }
 
     @Override
@@ -94,6 +149,13 @@ public class ZainCombatGoal extends Goal {
         tactics.reset();
         analyzeTicker = 0;
         weaponSwapCooldown = 0;
+        unreachableTicks = 0;
+        bestApproachDist = target != null ? zain.distanceTo(target) : Double.MAX_VALUE;
+        int leasePri = (target instanceof EnderDragon || target instanceof WitherBoss) ? 92 : 75;
+        com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+            zain.getUUID(), "combat", leasePri, "combat", target != null ? target.getType().getDescription().getString() : "hostile",
+            "neutralize or evade threat", zain.level().getGameTime(), 240
+        );
         zain.setTarget(target);
         zain.setMood(ZainMood.FOCUSED);
         equipBestOffhandForHealth();
@@ -105,6 +167,7 @@ public class ZainCombatGoal extends Goal {
     public void stop() {
         zain.stopUsingItem();
         zain.setSprinting(false);
+        com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "combat", zain.level().getGameTime(), "combat stopped");
         tactics.reset();
         target = null;
         targetProfile = null;
@@ -155,6 +218,28 @@ public class ZainCombatGoal extends Goal {
 
         zain.getLookControl().setLookAt(target, 35.0F, 35.0F);
         double dist = zain.distanceTo(target);
+
+        // 1b. Vertical & wall-obstruction combat access validation (separate detection from attacking!)
+        boolean isBoss = target instanceof EnderDragon || target instanceof WitherBoss;
+        ThreatEvaluator.CombatAccess access = ThreatEvaluator.evaluateAccess(zain, target, !isBoss && dist > 3.2D);
+        if (!isBoss) {
+            if (dist + 0.6D < bestApproachDist) {
+                bestApproachDist = dist;
+                unreachableTicks = Math.max(0, unreachableTicks - 2);
+            } else if (!access.canMeleeAttackNow()) {
+                unreachableTicks++;
+            } else {
+                unreachableTicks = 0;
+            }
+            if (!access.hasClearLos() && !access.hasReachablePath() && access.verticalDiff() > 3.5D) {
+                abandonUnreachableTarget(sl, access.reason(), nowTick);
+                return;
+            }
+            if (unreachableTicks > 55 && !access.canMeleeAttackNow()) {
+                abandonUnreachableTarget(sl, access.reason(), nowTick);
+                return;
+            }
+        }
 
         // Keep offhand smart (Totem at critically low HP, otherwise Shield)
         equipBestOffhandForHealth();
@@ -274,6 +359,18 @@ public class ZainCombatGoal extends Goal {
             }
         }
 
+        // 7b. Vertical/wall gate before melee tactics: never swing at a wall or jump uselessly at a cliff edge!
+        if (!isBoss && (!access.verticalMeleeOk() || !access.hasClearLos())) {
+            zain.setSprinting(false);
+            if (access.hasReachablePath()) {
+                zain.getNavigation().moveTo(target, 1.18D);
+                zain.setCurrentTask("Finding safe route to " + target.getType().getDescription().getString());
+            } else {
+                abandonUnreachableTarget(sl, access.reason(), nowTick);
+            }
+            return;
+        }
+
         // 8. Execute deterministic PvP movement & decide exact cooldown-accurate swing timing
         ItemStack held = zain.getMainHandItem();
         float attackStrength = zain.getCurrentAttackStrength();
@@ -281,7 +378,8 @@ public class ZainCombatGoal extends Goal {
             zain, target, dist, attackStrength, held, targetProfile, mem, oppKey
         );
 
-        if (shouldSwing) {
+        // Final mandatory attack validation: alive, hitbox reach, vertical alignment, AND clear line of sight
+        if (shouldSwing && target.isAlive() && access.canMeleeAttackNow()) {
             // Stop holding shield right before swinging so hits register naturally
             if (zain.isUsingItem() && zain.getUseItem().getItem() instanceof ShieldItem) {
                 zain.stopUsingItem();
@@ -301,6 +399,9 @@ public class ZainCombatGoal extends Goal {
             }
 
             mem.recordAttackOutcome(oppKey, wasCrit ? "crit_hit" : plannedTech, hit, wasCrit, killed, nowTick);
+            if (hit) {
+                com.zainai.brain.ZainCognitiveEngine.recordCombatAssistEngagement(zain, target, true, killed, nowTick);
+            }
 
             if (hit && !killed) {
                 tactics.onMeleeHitLanded(zain, target, dist, wasCrit, targetProfile, mem, oppKey);

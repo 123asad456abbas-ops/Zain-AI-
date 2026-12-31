@@ -35,4 +35,8 @@ public final class ClientPacketHandler {
             Minecraft.getInstance().setScreen(new BuilderPresetsScreen());
         }
     }
+
+    public static void handleDashboard(com.zainai.network.S2CDashboardDataPacket msg) {
+        ClientDashboardCache.applySnapshot(msg);
+    }
 }

@@ -304,6 +304,12 @@ public final class ProceduralHouseBuilder {
         if (lower.contains("farm") || lower.contains("garden") || lower.contains("khet")) {
             return createStarterWaterFarm(origin, permissionThreshold, learnedPreferences);
         }
+        if (lower.contains("storage") || lower.contains("warehouse") || lower.contains("chest room") || lower.contains("godam")) {
+            return createStorageRoom(origin, permissionThreshold, learnedPreferences);
+        }
+        if (lower.contains("barn") || lower.contains("enclosure") || lower.contains("pen") || lower.contains("animal")) {
+            return createAnimalBarn(origin, permissionThreshold, learnedPreferences);
+        }
         if (lower.contains("tower") || lower.contains("watch") || lower.contains("مینار")) {
             return createWatchtower(origin, permissionThreshold, learnedPreferences);
         }
@@ -535,6 +541,123 @@ public final class ProceduralHouseBuilder {
             steps.size() <= permissionThreshold,
             true
         );
+        return plan.applyMaterialPreferences(learnedPreferences);
+    }
+
+    /** 9x5x7 organized Wooden Storage Room with foundation, walls, roof, double chests, and lighting. */
+    public static BuildPlan createStorageRoom(BlockPos origin, int permissionThreshold, Map<String, String> learnedPreferences) {
+        List<BuildStep> steps = new ArrayList<>();
+        int maxX = 8, maxZ = 6;
+        // 1. Foundation & Floor
+        for (int x = 0; x <= maxX; x++) {
+            for (int z = 0; z <= maxZ; z++) {
+                boolean border = x == 0 || x == maxX || z == 0 || z == maxZ;
+                steps.add(new BuildStep(x, 0, z, border ? "minecraft:cobblestone" : "minecraft:oak_planks",
+                    border ? "Foundation border" : "Storage floor", false, border ? "foundation" : "floor"));
+            }
+        }
+        // 2. Walls (Y=1..3)
+        for (int y = 1; y <= 3; y++) {
+            for (int x = 0; x <= maxX; x++) {
+                for (int z = 0; z <= maxZ; z++) {
+                    boolean border = x == 0 || x == maxX || z == 0 || z == maxZ;
+                    if (!border) continue;
+                    boolean corner = (x == 0 || x == maxX) && (z == 0 || z == maxZ);
+                    boolean doorSpot = z == 0 && x == 4 && (y == 1 || y == 2);
+                    if (doorSpot) continue;
+                    boolean winSpot = y == 2 && ((z == maxZ && (x == 2 || x == 6)) || ((x == 0 || x == maxX) && z == 3));
+                    if (winSpot) {
+                        steps.add(new BuildStep(x, y, z, "minecraft:glass", "Storage window", false, "window"));
+                    } else {
+                        steps.add(new BuildStep(x, y, z, corner ? "minecraft:oak_log" : "minecraft:oak_planks",
+                            corner ? "Corner pillar" : "Storage wall", false, "walls"));
+                    }
+                }
+            }
+        }
+        // 3. Doors
+        steps.add(new BuildStep(4, 1, 0, "minecraft:oak_door[half=lower,facing=south]", "Storage door", false, "door"));
+        steps.add(new BuildStep(4, 2, 0, "minecraft:oak_door[half=upper,facing=south]", "Storage door top", false, "door"));
+        // 4. Flat Timber Roof (Y=4)
+        for (int x = 0; x <= maxX; x++) {
+            for (int z = 0; z <= maxZ; z++) {
+                boolean edge = x == 0 || x == maxX || z == 0 || z == maxZ;
+                steps.add(new BuildStep(x, 4, z, edge ? "minecraft:cobblestone" : "minecraft:spruce_planks",
+                    "Storage roof", false, "roof"));
+            }
+        }
+        // 5. Interior Chests (4 categories on each side wall) + Crafting Table + Torches
+        for (int cx : new int[] { 2, 3, 5, 6 }) {
+            steps.add(new BuildStep(cx, 1, 5, "minecraft:chest[facing=north]", "Category storage chest", false, "interior"));
+        }
+        steps.add(new BuildStep(1, 1, 3, "minecraft:crafting_table", "Prep workbench", false, "interior"));
+        steps.add(new BuildStep(7, 1, 3, "minecraft:barrel[facing=west]", "Overflow barrel", false, "interior"));
+        steps.add(new BuildStep(1, 3, 1, "minecraft:torch", "Interior light", false, "lighting"));
+        steps.add(new BuildStep(7, 3, 1, "minecraft:torch", "Interior light", false, "lighting"));
+        steps.add(new BuildStep(1, 3, 5, "minecraft:torch", "Interior light", false, "lighting"));
+        steps.add(new BuildStep(7, 3, 5, "minecraft:torch", "Interior light", false, "lighting"));
+
+        BuildPlan plan = new BuildPlan(
+            "Wooden Storage Room",
+            "9x5x7 organized storage room with cobblestone foundation, glass windows, chests, barrel, and crafting table.",
+            origin, steps, steps.size() <= permissionThreshold, true
+        );
+        plan.setStructureType("storage");
+        return plan.applyMaterialPreferences(learnedPreferences);
+    }
+
+    /** 9x4x9 fenced Animal Barn & Enclosure with shelter roof, gate, hay accents, and torches. */
+    public static BuildPlan createAnimalBarn(BlockPos origin, int permissionThreshold, Map<String, String> learnedPreferences) {
+        List<BuildStep> steps = new ArrayList<>();
+        int max = 8;
+        // 1. Foundation perimeter + Floor
+        for (int x = 0; x <= max; x++) {
+            for (int z = 0; z <= max; z++) {
+                boolean border = x == 0 || x == max || z == 0 || z == max;
+                if (border) {
+                    steps.add(new BuildStep(x, 0, z, "minecraft:cobblestone", "Barn base", false, "foundation"));
+                } else if (z >= 5) {
+                    steps.add(new BuildStep(x, 0, z, "minecraft:oak_planks", "Covered stall floor", false, "floor"));
+                }
+            }
+        }
+        // 2. Fence enclosure (front) + Barn shelter walls (back)
+        for (int x = 0; x <= max; x++) {
+            for (int z = 0; z <= max; z++) {
+                boolean border = x == 0 || x == max || z == 0 || z == max;
+                if (!border) continue;
+                boolean gate = z == 0 && x == 4;
+                if (gate) {
+                    steps.add(new BuildStep(x, 1, z, "minecraft:oak_fence_gate[facing=south]", "Barn gate", false, "door"));
+                } else if (z < 5) {
+                    steps.add(new BuildStep(x, 1, z, "minecraft:oak_fence", "Enclosure fence", false, "walls"));
+                } else {
+                    boolean corner = x == 0 || x == max;
+                    steps.add(new BuildStep(x, 1, z, corner ? "minecraft:oak_log" : "minecraft:oak_planks", "Barn wall", false, "walls"));
+                    steps.add(new BuildStep(x, 2, z, corner ? "minecraft:oak_log" : "minecraft:oak_planks", "Barn wall", false, "walls"));
+                }
+            }
+        }
+        // 3. Shelter Roof over back half (z=5..8)
+        for (int x = 0; x <= max; x++) {
+            for (int z = 5; z <= max; z++) {
+                steps.add(new BuildStep(x, 3, z, "minecraft:spruce_planks", "Barn roof", false, "roof"));
+            }
+        }
+        // 4. Interior hay & water trough + Lighting
+        steps.add(new BuildStep(1, 1, 7, "minecraft:hay_block", "Animal feed hay", false, "interior"));
+        steps.add(new BuildStep(7, 1, 7, "minecraft:hay_block", "Animal feed hay", false, "interior"));
+        steps.add(new BuildStep(0, 2, 0, "minecraft:torch", "Gate light", false, "lighting"));
+        steps.add(new BuildStep(8, 2, 0, "minecraft:torch", "Gate light", false, "lighting"));
+        steps.add(new BuildStep(2, 2, 6, "minecraft:torch", "Barn light", false, "lighting"));
+        steps.add(new BuildStep(6, 2, 6, "minecraft:torch", "Barn light", false, "lighting"));
+
+        BuildPlan plan = new BuildPlan(
+            "Animal Barn & Enclosure",
+            "9x4x9 fenced animal pen with covered spruce-roof shelter, gate, hay blocks, and lighting.",
+            origin, steps, steps.size() <= permissionThreshold, true
+        );
+        plan.setStructureType("barn");
         return plan.applyMaterialPreferences(learnedPreferences);
     }
 }

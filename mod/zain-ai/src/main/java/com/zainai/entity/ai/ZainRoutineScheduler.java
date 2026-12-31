@@ -9,10 +9,10 @@ import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.monster.Enemy;
 
 /**
- * Dynamic, score-based Daily Routine scheduler for Zain.
- * NOT a rigid clock script: continuously balances survival, farming, mining, crafting,
- * building/storage, exploration, night safety, and owner assistance using live context
- * (time, weather, health, hunger, inventory fullness, threats, reserves, and recent task cooldowns).
+ * Advisory Daily Routine Context Service controlled by {@link com.zainai.brain.ZainUnifiedBrainEngine}.
+ * NOT an independent decision engine and NOT a rigid clock script: computes live suitability
+ * scores (time, weather, health, hunger, inventory fullness, threats, reserves, recency)
+ * strictly as contextual input for the Unified Brain Engine's SITUATION_ANALYSIS stage.
  */
 public final class ZainRoutineScheduler {
     public enum Activity {

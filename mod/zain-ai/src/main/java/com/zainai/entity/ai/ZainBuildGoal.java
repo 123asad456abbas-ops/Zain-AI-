@@ -56,7 +56,27 @@ public class ZainBuildGoal extends Goal {
     public boolean canUse() {
         if (!(zain.level() instanceof ServerLevel sl)) return false;
         BuildPlan plan = ZainSavedData.get(sl).getActiveBuildPlan();
-        return zain.getZainState() == ZainState.BUILD && plan != null && plan.isApproved() && !plan.isComplete();
+        if (zain.getZainState() != ZainState.BUILD || plan == null || !plan.isApproved() || plan.isComplete()) {
+            return false;
+        }
+        return com.zainai.brain.ZainUnifiedBrainEngine.isAuthorizedFor(zain.getUUID(), "build", 68, sl.getGameTime());
+    }
+
+    @Override
+    public void start() {
+        if (zain.level() instanceof ServerLevel sl) {
+            BuildPlan plan = ZainSavedData.get(sl).getActiveBuildPlan();
+            String name = plan != null ? plan.getName() : "structure";
+            com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+                zain.getUUID(), "build", 68, "build:" + name, name, "build " + name, sl.getGameTime(), 1200);
+        }
+    }
+
+    @Override
+    public void stop() {
+        if (zain.level() instanceof ServerLevel sl) {
+            com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "build", sl.getGameTime(), "building paused/stopped");
+        }
     }
 
     @Override
@@ -420,12 +440,40 @@ public class ZainBuildGoal extends Goal {
             "Built & permanently protected " + plan.getName() + " (" + plan.getSteps().size() + " blocks) at " + plan.getOrigin().toShortString());
         if (zain.level() instanceof ServerLevel sl2) {
             com.zainai.brain.ZainBrainCore.completeTaskByObjectiveHint(data, plan.getName(), sl2);
+            com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
+                zain.getUUID(), data, "build:" + plan.getName(), true,
+                plan.getSteps().size() + " blocks placed & verified", sl2.getGameTime());
+            if (plan.getName() != null && plan.getName().toLowerCase().contains("shelter")) {
+                com.zainai.brain.ZainCognitiveEngine.recordActionOutcome(
+                    zain.getUUID(), data, "build:night_shelter", true,
+                    plan.getSteps().size() + " blocks placed & verified", sl2.getGameTime());
+            }
+            com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "build", sl2.getGameTime(), "build complete");
             data.addJournalEntry(new com.zainai.brain.ZainBrainCore.JournalEntry(
                 com.zainai.brain.ZainBrainCore.JournalType.BUILD,
                 "Completed build: " + plan.getName() + " (" + plan.getSteps().size() + " blocks)",
                 sl2.dimension().location().toString(),
                 plan.getOrigin(),
                 ZainCampaignManager.getWorldDay(sl2)));
+            long cDay = ZainCampaignManager.getWorldDay(sl2);
+            String cDim = sl2.dimension().location().toString();
+            data.getChronicle().upsertProject(new com.zainai.data.ZainWorldChronicle.ProjectRecord(
+                plan.getName(),
+                "BuildPlan (" + plan.getSteps().size() + " blocks)",
+                com.zainai.data.ZainWorldChronicle.ProjectStatus.COMPLETED,
+                cDay, cDim, plan.getOrigin().toShortString(),
+                plan.toMaterialSummary(), "verified placed",
+                plan.getSteps().size() + "/" + plan.getSteps().size() + " blocks",
+                "0 blocks remaining", "none", "Completed & verified", "None"
+            ));
+            data.getChronicle().appendMilestone(
+                cDay, cDim,
+                com.zainai.data.ZainWorldChronicle.EventType.BUILD,
+                "Completed build: " + plan.getName() + " (" + plan.getSteps().size() + " blocks)",
+                plan.getOrigin().toShortString(),
+                com.zainai.data.ZainWorldChronicle.VerificationStatus.CONFIRMED,
+                "build_goal"
+            );
         }
         data.completeSharedProject(plan.getName());
         data.completePromise(plan.getName());

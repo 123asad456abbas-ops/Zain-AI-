@@ -187,6 +187,7 @@ public final class ClientZainCache {
         areaQueueCount = 0;
         areaUndoCount = 0;
         savedAreaPresets.clear();
+        ClientDashboardCache.clear();
     }
 
     public static void applyAreaState(com.zainai.network.S2CAreaStatePacket pkt) {

@@ -121,6 +121,9 @@ public final class ZainProgressionHelper {
             zain.setForcedCombatTargetByName(player, boss.contains("dragon") ? "ender_dragon" : boss);
             zain.setMood(ZainMood.FOCUSED);
             zain.setCurrentTask("Engaging boss: " + boss);
+        } else if (key.startsWith("task:") && zain.level() instanceof ServerLevel sl) {
+            String taskId = key.substring("task:".length()).trim();
+            com.zainai.brain.ZainBrainCore.approveTask(zain, player, sl, data, taskId);
         } else {
             zain.setCurrentTask("Approved: " + desc);
         }
@@ -151,6 +154,9 @@ public final class ZainProgressionHelper {
         data.clearPendingPermission();
         if (key.startsWith("build:")) {
             data.setActiveBuildPlan(null);
+        } else if (key.startsWith("task:")) {
+            String taskId = key.substring("task:".length()).trim();
+            com.zainai.brain.ZainBrainCore.declineTask(zain, data, taskId);
         }
         zain.setZainState(ZainState.FOLLOW);
         zain.setCurrentTask("Cancelled: " + desc);
@@ -185,10 +191,20 @@ public final class ZainProgressionHelper {
             || (owner != null && owner.level().dimension().equals(sl.dimension()));
         if (!involved) return;
 
+        long bossDay = ZainCampaignManager.getWorldDay(sl);
         data.recordBossDefeat(bossId);
         data.completeMission("defeat_" + bossId);
         data.addMemory(MemoryEntry.Category.ADVENTURE,
-            "Defeated the " + displayName + " on Day " + ZainCampaignManager.getWorldDay(sl) + "!");
+            "Defeated the " + displayName + " on Day " + bossDay + "!");
+        data.getChronicle().appendMilestone(
+            bossDay,
+            sl.dimension().location().toString(),
+            com.zainai.data.ZainWorldChronicle.EventType.COMBAT,
+            "Verified defeat of the " + displayName,
+            dead.blockPosition().toShortString(),
+            com.zainai.data.ZainWorldChronicle.VerificationStatus.CONFIRMED,
+            "boss_death_event"
+        );
         if (zain != null && zain.isAlive()) {
             zain.addFriendship(40);
             zain.setMood(ZainMood.PROUD);

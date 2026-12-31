@@ -39,20 +39,8 @@ public final class C2SZainSubmitPlanPacket {
             ServerPlayer player = ctx.getSender();
             if (player == null || msg.jsonBlueprint.isBlank()) return;
             ZainSavedData data = ZainSavedData.get(player.serverLevel());
-            ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
-            if (zain == null) {
-                if (data.isPendingRespawn()) {
-                    long remTicks = Math.max(0L, data.getRespawnReadyGameTime() - player.serverLevel().getServer().overworld().getGameTime());
-                    long remSec = (remTicks + 19L) / 20L;
-                    player.displayClientMessage(
-                        net.minecraft.network.chat.Component.literal("§e[Zain] §fRespawning in " + remSec + "s..."),
-                        false
-                    );
-                    return;
-                }
-                zain = ZainEntity.findOrSummon(player.serverLevel(), player);
-                if (zain == null) return;
-            }
+            ZainEntity zain = C2SZainChatPacket.resolveZainOrNotifyRespawn(player);
+            if (zain == null) return;
             BlockPos origin = player.blockPosition().relative(player.getDirection(), 4);
 
             BuildPlan parsed = BlueprintParser.parseFromJson(

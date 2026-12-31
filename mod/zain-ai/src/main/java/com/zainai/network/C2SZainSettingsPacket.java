@@ -31,7 +31,15 @@ public final class C2SZainSettingsPacket {
         ctx.enqueueWork(() -> {
             ServerPlayer player = ctx.getSender();
             if (player == null) return;
-            ZainSavedData.get(player.serverLevel()).setLanguagePreference(msg.languagePreference);
+            ZainSavedData data = ZainSavedData.get(player.serverLevel());
+            if (!C2SZainCommandPacket.hasControlPermission(player, data)) {
+                player.displayClientMessage(
+                    net.minecraft.network.chat.Component.literal("§c[Zain] §fOnly the companion owner can change Zain settings."),
+                    false
+                );
+                return;
+            }
+            data.setLanguagePreference(msg.languagePreference);
             ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
             if (zain != null) zain.syncSnapshotToOwner();
         });

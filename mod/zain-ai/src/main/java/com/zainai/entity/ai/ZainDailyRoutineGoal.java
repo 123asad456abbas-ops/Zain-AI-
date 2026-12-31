@@ -172,12 +172,13 @@ public class ZainDailyRoutineGoal extends Goal {
         }
 
         // 6. Safe real bed-sleeping at night when unoccupied bed is nearby and no hostiles threaten
-        if (zain.isSleeping() && (isDay || snap.nearbyHostiles() > 0 || ownerCmdActive)) {
+        boolean routineBlocked = !com.zainai.brain.ZainUnifiedBrainEngine.isAuthorizedFor(zain.getUUID(), "routine", 25, gameTime);
+        if (zain.isSleeping() && (isDay || snap.nearbyHostiles() > 0 || ownerCmdActive || routineBlocked)) {
             zain.stopSleeping();
             data.adjustEnergy(25);
         }
         boolean calmState = zain.getZainState() == ZainState.FOLLOW || zain.getZainState() == ZainState.STAY;
-        if (!zain.isSleeping() && calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive()
+        if (!routineBlocked && !zain.isSleeping() && calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive()
             && !ownerCmdActive && phase == ZainLifeManager.DayPhase.NIGHT
             && sl.dimension().equals(net.minecraft.world.level.Level.OVERWORLD)) {
             BlockPos freeBed = findNearbyUnoccupiedBed(sl, zain.blockPosition(), 10);
@@ -196,7 +197,7 @@ public class ZainDailyRoutineGoal extends Goal {
         }
 
         // 6B. Cozy campfire rest when safe & idle at night/evening or low energy
-        if (!zain.isSleeping() && calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive()
+        if (!routineBlocked && !zain.isSleeping() && calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive()
             && (phase == ZainLifeManager.DayPhase.NIGHT || phase == ZainLifeManager.DayPhase.EVENING || data.getEnergy() < 55)) {
             BlockPos fire = ZainLifeManager.findNearbyCampfire(sl, zain.blockPosition(), 9);
             if (fire != null) {
@@ -222,7 +223,7 @@ public class ZainDailyRoutineGoal extends Goal {
         }
 
         // 7. Gentle idle player-like life (thinking, looking at base objects, sharing occasional opinion)
-        if (calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive() && !ownerCmdActive) {
+        if (!routineBlocked && calmState && snap.nearbyHostiles() == 0 && !zain.isAutonomousTaskActive() && !ownerCmdActive) {
             if (zain.getNavigation().isDone() && zain.getEmoteTicks() == 0 && zain.getRandom().nextInt(3) == 0) {
                 zain.triggerEmote(ZainEmote.THINK, 50);
             }

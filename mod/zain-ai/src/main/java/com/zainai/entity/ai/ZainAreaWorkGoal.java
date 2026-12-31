@@ -60,7 +60,8 @@ public class ZainAreaWorkGoal extends Goal {
         if (!(zain.level() instanceof ServerLevel sl)) return false;
         AreaTask task = ZainSavedData.get(sl).getActiveAreaTask();
         if (task == null || task.getStatus() != AreaTask.Status.ACTIVE || task.isComplete()) return false;
-        return sl.dimension().location().toString().equals(task.getDimensionId());
+        if (!sl.dimension().location().toString().equals(task.getDimensionId())) return false;
+        return com.zainai.brain.ZainUnifiedBrainEngine.isAuthorizedFor(zain.getUUID(), "area", 68, sl.getGameTime());
     }
 
     @Override
@@ -69,7 +70,20 @@ public class ZainAreaWorkGoal extends Goal {
     }
 
     @Override
+    public void start() {
+        if (zain.level() instanceof ServerLevel sl) {
+            AreaTask task = ZainSavedData.get(sl).getActiveAreaTask();
+            String label = task != null ? task.getType().name() : "area";
+            com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+                zain.getUUID(), "area", 68, "area:" + label, label, "complete area task", sl.getGameTime(), 1200);
+        }
+    }
+
+    @Override
     public void stop() {
+        if (zain.level() instanceof ServerLevel sl) {
+            com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "area", sl.getGameTime(), "area work stopped");
+        }
         fetchingChestPos = null;
         fetchingItem = null;
         fetchingNeed = 0;

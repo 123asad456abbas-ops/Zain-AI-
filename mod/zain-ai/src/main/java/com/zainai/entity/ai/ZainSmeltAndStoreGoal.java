@@ -78,6 +78,9 @@ public class ZainSmeltAndStoreGoal extends Goal {
         }
         if (!(zain.level() instanceof ServerLevel sl)) return false;
         long now = sl.getGameTime();
+        if (!com.zainai.brain.ZainUnifiedBrainEngine.isAuthorizedFor(zain.getUUID(), "smelt", 52, now)) {
+            return false;
+        }
         pruneStaleJobs(sl, now);
 
         // Always return to pick up finished smelting jobs even if not in autonomous mode or out of raw ores
@@ -110,6 +113,7 @@ public class ZainSmeltAndStoreGoal extends Goal {
         pulledToDeliver = 0;
         targetFurnacePos = null;
         targetIsPickup = false;
+        com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "smelt", zain.level().getGameTime(), "smelt/storage stopped");
     }
 
     @Override
@@ -120,9 +124,17 @@ public class ZainSmeltAndStoreGoal extends Goal {
 
         // Priority 1: Explicit player-ordered chest task (fetch / deposit / retrieve tools)
         if (zain.hasPendingChestTask() || deliveringToOwner) {
+            com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+                zain.getUUID(), "smelt", 60, "chest:" + zain.getPendingChestMode(), "container", "complete chest request", now, 320);
             tickPendingChestTask(sl);
             return;
         }
+        if (!com.zainai.brain.ZainUnifiedBrainEngine.isAuthorizedFor(zain.getUUID(), "smelt", 52, now)) {
+            clearFurnaceActionAndLeave(40);
+            return;
+        }
+        com.zainai.brain.ZainUnifiedBrainEngine.authorizeExecution(
+            zain.getUUID(), "smelt", 52, "smelt:auto", "furnace/chest", "manage smelting & storage", now, 260);
 
         boolean explicitSmelt = zain.getZainState() == ZainState.CRAFT
             && "smelt".equalsIgnoreCase(zain.getRequestedCraftItem());
@@ -426,6 +438,7 @@ public class ZainSmeltAndStoreGoal extends Goal {
         targetFurnacePos = null;
         targetIsPickup = false;
         scanCooldown = nextCooldown;
+        com.zainai.brain.ZainUnifiedBrainEngine.releaseExecution(zain.getUUID(), "smelt", zain.level().getGameTime(), "furnace visit finished");
     }
 
     private String currentDimId(ServerLevel sl) {

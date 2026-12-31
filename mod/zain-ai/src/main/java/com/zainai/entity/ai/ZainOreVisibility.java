@@ -329,6 +329,7 @@ public final class ZainOreVisibility {
                     BlockPos pos = origin.offset(dx, dy, dz);
                     if (!level.isInWorldBounds(pos) || !level.hasChunkAt(pos)) continue;
                     if (data.isExploredCaveNear(pos, 16.0) || data.isNearLavaHazard(pos, 6.0)) continue;
+                    if (origin.getY() < 56 && data.getMiningHubPos() != null && pos.distSqr(data.getMiningHubPos()) < 64.0) continue;
 
                     BlockState feet = level.getBlockState(pos);
                     BlockState head = level.getBlockState(pos.above());

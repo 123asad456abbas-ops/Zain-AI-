@@ -160,6 +160,25 @@ public final class ZainResourcePlanner {
         return total;
     }
 
+    public static int countCookedFood(SimpleContainer inv) {
+        int total = 0;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty() || !st.isEdible()) continue;
+            Item item = st.getItem();
+            if (item == Items.ROTTEN_FLESH || item == Items.POISONOUS_POTATO || item == Items.SPIDER_EYE) continue;
+            boolean isRaw = false;
+            for (Item r : RAW_FOODS) {
+                if (item == r) {
+                    isRaw = true;
+                    break;
+                }
+            }
+            if (!isRaw) total += st.getCount();
+        }
+        return total;
+    }
+
     public static int countRawOres(SimpleContainer inv) {
         int total = 0;
         for (Item item : RAW_ORES) total += ZainInventoryManager.countItem(inv, item);

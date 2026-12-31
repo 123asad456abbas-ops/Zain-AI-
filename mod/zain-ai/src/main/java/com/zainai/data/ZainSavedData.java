@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -39,6 +40,7 @@ public final class ZainSavedData extends SavedData {
     private long lastGiftDay = -1L;
     private long lastSpontaneousChatMs = 0L;
     private final SkillSet skills = new SkillSet();
+    private final ZainWorldChronicle chronicle = new ZainWorldChronicle();
     private final List<MemoryEntry> memories = new ArrayList<>();
     private final Map<String, BlockPos> landmarks = new LinkedHashMap<>();
     private final Map<String, String> buildMaterialCorrections = new LinkedHashMap<>();
@@ -284,14 +286,27 @@ public final class ZainSavedData extends SavedData {
     // EXPANSION 3.0 — Persistent State (bounded collections)
     private static final int MAX_TREASURE_SITES = 32;
     private static final int MAX_TEAM_MEMBERS = 24;
+    private static final int MAX_VILLAGERS = 32;
 
     private com.zainai.expansion.ZainExpeditionManager.ExpeditionState expeditionState = new com.zainai.expansion.ZainExpeditionManager.ExpeditionState();
     private com.zainai.expansion.ZainDeathRecoveryManager.DeathRecord detailedDeathRecord = new com.zainai.expansion.ZainDeathRecoveryManager.DeathRecord();
     private final Map<String, BlockPos> portalPositions = new LinkedHashMap<>();
     private final List<com.zainai.expansion.ZainTreasureHunter.TreasureSite> treasureSites = new ArrayList<>();
     private final List<com.zainai.expansion.ZainMultiplayerTeamManager.TeamMember> teamMembers = new ArrayList<>();
+    private final List<VillagerMemoryRecord> villagerMemories = new ArrayList<>();
     private int totalTradesCompleted = 0;
     private String lastTradeSummary = "";
+    private String lastStorageAction = "";
+    private String lastTradingAction = "";
+    private static final int MAX_COG_METHODS = 48;
+    private static final int MAX_COG_QUALITY = 32;
+    private static final int MAX_COG_FAILURES = 64;
+    private final List<CompoundTag> cognitiveMethods = new ArrayList<>();
+    private final List<CompoundTag> cognitiveQuality = new ArrayList<>();
+    private final Map<String, Integer> cognitiveFailures = new LinkedHashMap<>();
+    private final Map<String, Long> cognitiveCooldowns = new LinkedHashMap<>();
+    private String validatedAiPlanJson = "";
+    private long validatedAiPlanMs = 0L;
 
     public static ZainSavedData get(ServerLevel level) {
         ServerLevel overworld = level.getServer().overworld();
@@ -382,6 +397,18 @@ public final class ZainSavedData extends SavedData {
         } else {
             landmarks.put("home_" + dim.replace(':', '_').replace('/', '_'), imm);
         }
+        chronicle.upsertSpatial(new ZainWorldChronicle.SpatialRecord(
+            "minecraft:overworld".equals(dim) ? "Main Base" : ("Base " + dim.replace("minecraft:", "")),
+            "minecraft:overworld".equals(dim)
+                ? ZainWorldChronicle.LocationCategory.MAIN_BASE
+                : ZainWorldChronicle.LocationCategory.SECONDARY_BASE,
+            dim,
+            imm.toShortString(),
+            -1L,
+            "Saved companion home base",
+            "unknown", "unknown", "unknown", "none", "active", "none",
+            ZainWorldChronicle.VerificationStatus.CONFIRMED
+        ));
         setDirty();
     }
 
@@ -412,6 +439,28 @@ public final class ZainSavedData extends SavedData {
     public BuildPlan getActiveBuildPlan() { return activeBuildPlan; }
     public void setActiveBuildPlan(BuildPlan plan) {
         this.activeBuildPlan = plan;
+        if (plan != null && plan.getName() != null && !plan.getName().isBlank()) {
+            ZainWorldChronicle.ProjectStatus pStatus = plan.isComplete()
+                ? ZainWorldChronicle.ProjectStatus.COMPLETED
+                : (plan.isApproved()
+                    ? ZainWorldChronicle.ProjectStatus.IN_PROGRESS
+                    : ZainWorldChronicle.ProjectStatus.PLANNED);
+            chronicle.upsertProject(new ZainWorldChronicle.ProjectRecord(
+                plan.getName(),
+                "BuildPlan (" + plan.getSteps().size() + " blocks)",
+                pStatus,
+                -1L,
+                plan.getDimensionId(),
+                plan.getOrigin().toShortString(),
+                plan.toMaterialSummary(),
+                "tracked in bag/chests",
+                plan.getCurrentIndex() + "/" + plan.getSteps().size() + " blocks",
+                Math.max(0, plan.getSteps().size() - plan.getCurrentIndex()) + " blocks remaining",
+                "none",
+                plan.isComplete() ? "Completed" : (plan.isApproved() ? "Approved & active" : "Awaiting owner approval"),
+                plan.isComplete() ? "None" : (plan.isApproved() ? "Continue placement" : "Approve build")
+            ));
+        }
         setDirty();
     }
 
@@ -1146,7 +1195,35 @@ public final class ZainSavedData extends SavedData {
             String oldest = storageLocationsMulti.keySet().iterator().next();
             storageLocationsMulti.remove(oldest);
         }
+        chronicle.upsertStorage(new ZainWorldChronicle.StorageRecord(
+            "Chest [" + key + "] @ " + imm.toShortString(),
+            mapToChronicleStorageCategory(key),
+            "recorded",
+            imm.toShortString(),
+            storageSummaries.getOrDefault(imm.asLong(), "Contents not yet scanned"),
+            storageSummaries.containsKey(imm.asLong())
+                ? ZainWorldChronicle.VerificationStatus.CONFIRMED
+                : ZainWorldChronicle.VerificationStatus.UNCONFIRMED,
+            -1L
+        ));
         setDirty();
+    }
+
+    private static ZainWorldChronicle.StorageCategory mapToChronicleStorageCategory(String key) {
+        if (key == null) return ZainWorldChronicle.StorageCategory.MAIN_STORAGE;
+        String k = key.toLowerCase(java.util.Locale.ROOT);
+        if (k.contains("food") || k.contains("farm") || k.contains("crop")) return ZainWorldChronicle.StorageCategory.FOOD_STORAGE;
+        if (k.contains("build") || k.contains("wood") || k.contains("stone")) return ZainWorldChronicle.StorageCategory.BUILDING_MATERIALS;
+        if (k.contains("mine") || k.contains("ore") || k.contains("iron") || k.contains("coal")) return ZainWorldChronicle.StorageCategory.MINING_RESOURCES;
+        if (k.contains("weapon") || k.contains("armor") || k.contains("armour")) return ZainWorldChronicle.StorageCategory.WEAPONS_ARMOUR;
+        if (k.contains("tool")) return ZainWorldChronicle.StorageCategory.TOOLS;
+        if (k.contains("redstone")) return ZainWorldChronicle.StorageCategory.REDSTONE_COMPONENTS;
+        if (k.contains("nether")) return ZainWorldChronicle.StorageCategory.NETHER_RESOURCES;
+        if (k.contains("end")) return ZainWorldChronicle.StorageCategory.END_RESOURCES;
+        if (k.contains("rare") || k.contains("diamond")) return ZainWorldChronicle.StorageCategory.RARE_ITEMS;
+        if (k.contains("enchant") || k.contains("book")) return ZainWorldChronicle.StorageCategory.ENCHANTED_BOOKS;
+        if (k.contains("drop") || k.contains("mob")) return ZainWorldChronicle.StorageCategory.MOB_DROPS;
+        return ZainWorldChronicle.StorageCategory.MAIN_STORAGE;
     }
 
     public BlockPos getStorageLocation(String category) {
@@ -1203,6 +1280,15 @@ public final class ZainSavedData extends SavedData {
             Long oldest = storageSummaries.keySet().iterator().next();
             storageSummaries.remove(oldest);
         }
+        chronicle.upsertStorage(new ZainWorldChronicle.StorageRecord(
+            "Chest @ " + pos.toShortString(),
+            ZainWorldChronicle.StorageCategory.MAIN_STORAGE,
+            "recorded",
+            pos.toShortString(),
+            summary.isBlank() ? "Empty" : summary,
+            ZainWorldChronicle.VerificationStatus.CONFIRMED,
+            -1L
+        ));
         setDirty();
     }
 
@@ -1240,6 +1326,26 @@ public final class ZainSavedData extends SavedData {
             storageItemCounts.remove(pos.asLong());
         } else {
             storageItemCounts.put(pos.asLong(), new LinkedHashMap<>(counts));
+            StringBuilder sb = new StringBuilder();
+            int shown = 0;
+            for (Map.Entry<String, Integer> e : counts.entrySet()) {
+                if (shown >= 6) {
+                    sb.append("...");
+                    break;
+                }
+                if (!sb.isEmpty()) sb.append(", ");
+                sb.append(e.getValue()).append("x ").append(e.getKey().replace("minecraft:", ""));
+                shown++;
+            }
+            chronicle.upsertStorage(new ZainWorldChronicle.StorageRecord(
+                "Chest @ " + pos.toShortString(),
+                ZainWorldChronicle.StorageCategory.MAIN_STORAGE,
+                "recorded",
+                pos.toShortString(),
+                sb.toString(),
+                ZainWorldChronicle.VerificationStatus.CONFIRMED,
+                -1L
+            ));
         }
         setDirty();
     }
@@ -2143,6 +2249,8 @@ public final class ZainSavedData extends SavedData {
         tag.put("E3Death", detailedDeathRecord.toTag());
         tag.putInt("E3Trades", totalTradesCompleted);
         tag.putString("E3LastTrade", lastTradeSummary == null ? "" : lastTradeSummary);
+        tag.putString("E3LastStorage", lastStorageAction == null ? "" : lastStorageAction);
+        tag.putString("E3LastTrading", lastTradingAction == null ? "" : lastTradingAction);
         CompoundTag portalTag = new CompoundTag();
         for (Map.Entry<String, BlockPos> pe : portalPositions.entrySet()) {
             portalTag.putLong(pe.getKey(), pe.getValue().asLong());
@@ -2154,6 +2262,9 @@ public final class ZainSavedData extends SavedData {
         ListTag teamList = new ListTag();
         for (com.zainai.expansion.ZainMultiplayerTeamManager.TeamMember tm : teamMembers) teamList.add(tm.toTag());
         tag.put("E3Team", teamList);
+        ListTag villagerList = new ListTag();
+        for (VillagerMemoryRecord vm : villagerMemories) villagerList.add(vm.toTag());
+        tag.put("E3Villagers", villagerList);
 
         tag.putInt("LifeEnergy", energy);
         tag.putString("PersonalityStyle", personalityStyle);
@@ -2252,6 +2363,35 @@ public final class ZainSavedData extends SavedData {
         if (chatVerbosity != null && !chatVerbosity.isBlank()) tag.putString("ChatVerbosity", chatVerbosity);
         if (progressionMode != null && !progressionMode.isBlank()) tag.putString("ProgressionMode", progressionMode);
         if (gearShareMode != null && !gearShareMode.isBlank()) tag.putString("GearShareMode", gearShareMode);
+        ListTag cmList = new ListTag();
+        for (int i = 0; i < cognitiveMethods.size() && i < MAX_COG_METHODS; i++) {
+            cmList.add(cognitiveMethods.get(i).copy());
+        }
+        tag.put("CogMethods", cmList);
+        ListTag cqList = new ListTag();
+        for (int i = 0; i < cognitiveQuality.size() && i < MAX_COG_QUALITY; i++) {
+            cqList.add(cognitiveQuality.get(i).copy());
+        }
+        tag.put("CogQuality", cqList);
+        CompoundTag cfTag = new CompoundTag();
+        int cfCount = 0;
+        for (Map.Entry<String, Integer> e : cognitiveFailures.entrySet()) {
+            if (cfCount++ >= MAX_COG_FAILURES) break;
+            cfTag.putInt(e.getKey(), e.getValue());
+        }
+        tag.put("CogFailures", cfTag);
+        CompoundTag ccTag = new CompoundTag();
+        int ccCount = 0;
+        for (Map.Entry<String, Long> e : cognitiveCooldowns.entrySet()) {
+            if (ccCount++ >= MAX_COG_FAILURES) break;
+            ccTag.putLong(e.getKey(), e.getValue());
+        }
+        tag.put("CogCooldowns", ccTag);
+        if (validatedAiPlanJson != null && !validatedAiPlanJson.isBlank()) {
+            tag.putString("ValidatedAiPlanJson", validatedAiPlanJson);
+            tag.putLong("ValidatedAiPlanMs", validatedAiPlanMs);
+        }
+        tag.put("WorldChronicle", chronicle.toTag());
         return tag;
     }
 
@@ -2698,6 +2838,8 @@ public final class ZainSavedData extends SavedData {
         }
         data.totalTradesCompleted = Math.max(0, tag.getInt("E3Trades"));
         if (tag.contains("E3LastTrade")) data.lastTradeSummary = tag.getString("E3LastTrade");
+        if (tag.contains("E3LastStorage")) data.lastStorageAction = tag.getString("E3LastStorage");
+        if (tag.contains("E3LastTrading")) data.lastTradingAction = tag.getString("E3LastTrading");
         if (tag.contains("E3Portals", Tag.TAG_COMPOUND)) {
             CompoundTag pt = tag.getCompound("E3Portals");
             for (String k : pt.getAllKeys()) {
@@ -2716,7 +2858,52 @@ public final class ZainSavedData extends SavedData {
                 data.teamMembers.add(com.zainai.expansion.ZainMultiplayerTeamManager.TeamMember.fromTag(tmList.getCompound(i)));
             }
         }
+        if (tag.contains("E3Villagers", Tag.TAG_LIST)) {
+            ListTag vmList = tag.getList("E3Villagers", Tag.TAG_COMPOUND);
+            for (int i = 0; i < vmList.size() && data.villagerMemories.size() < MAX_VILLAGERS; i++) {
+                data.villagerMemories.add(VillagerMemoryRecord.fromTag(vmList.getCompound(i)));
+            }
+        }
+        if (tag.contains("CogMethods", Tag.TAG_LIST)) {
+            ListTag cmList = tag.getList("CogMethods", Tag.TAG_COMPOUND);
+            for (int i = 0; i < cmList.size() && data.cognitiveMethods.size() < MAX_COG_METHODS; i++) {
+                data.cognitiveMethods.add(cmList.getCompound(i).copy());
+            }
+        }
+        if (tag.contains("CogQuality", Tag.TAG_LIST)) {
+            ListTag cqList = tag.getList("CogQuality", Tag.TAG_COMPOUND);
+            for (int i = 0; i < cqList.size() && data.cognitiveQuality.size() < MAX_COG_QUALITY; i++) {
+                data.cognitiveQuality.add(cqList.getCompound(i).copy());
+            }
+        }
+        if (tag.contains("CogFailures", Tag.TAG_COMPOUND)) {
+            CompoundTag cfTag = tag.getCompound("CogFailures");
+            int count = 0;
+            for (String key : cfTag.getAllKeys()) {
+                if (count++ >= MAX_COG_FAILURES) break;
+                data.cognitiveFailures.put(key, Math.max(0, cfTag.getInt(key)));
+            }
+        }
+        if (tag.contains("CogCooldowns", Tag.TAG_COMPOUND)) {
+            CompoundTag ccTag = tag.getCompound("CogCooldowns");
+            int count = 0;
+            for (String key : ccTag.getAllKeys()) {
+                if (count++ >= MAX_COG_FAILURES) break;
+                data.cognitiveCooldowns.put(key, ccTag.getLong(key));
+            }
+        }
+        if (tag.contains("ValidatedAiPlanJson")) {
+            data.validatedAiPlanJson = tag.getString("ValidatedAiPlanJson");
+            data.validatedAiPlanMs = tag.getLong("ValidatedAiPlanMs");
+        }
+        if (tag.contains("WorldChronicle", Tag.TAG_COMPOUND)) {
+            data.chronicle.loadFromTag(tag.getCompound("WorldChronicle"));
+        }
         return data;
+    }
+
+    public ZainWorldChronicle getChronicle() {
+        return chronicle;
     }
 
     public com.zainai.entity.ai.CombatExperienceMemory getCombatExperience() {
@@ -3117,7 +3304,19 @@ public final class ZainSavedData extends SavedData {
 
     public void setPortalPos(String dimId, BlockPos pos) {
         if (pos == null) return;
-        portalPositions.put(dimId == null || dimId.isBlank() ? "minecraft:overworld" : dimId, pos.immutable());
+        String d = (dimId == null || dimId.isBlank()) ? "minecraft:overworld" : dimId;
+        BlockPos imm = pos.immutable();
+        portalPositions.put(d, imm);
+        chronicle.upsertSpatial(new ZainWorldChronicle.SpatialRecord(
+            (d.replace("minecraft:", "")) + " Portal",
+            ZainWorldChronicle.LocationCategory.NETHER_PORTAL,
+            d,
+            imm.toShortString(),
+            -1L,
+            "Confirmed dimension portal",
+            "unknown", "unknown", "unknown", d, "active", "none",
+            ZainWorldChronicle.VerificationStatus.CONFIRMED
+        ));
         setDirty();
     }
 
@@ -3160,11 +3359,174 @@ public final class ZainSavedData extends SavedData {
         return rem;
     }
 
+    public record VillagerMemoryRecord(
+        String uuid,
+        String profession,
+        String dimension,
+        BlockPos pos,
+        String offersSummary,
+        int outOfStockCount,
+        long lastScannedDay,
+        String notes
+    ) {
+        public CompoundTag toTag() {
+            CompoundTag t = new CompoundTag();
+            t.putString("Uuid", uuid == null ? "" : uuid);
+            t.putString("Profession", profession == null ? "none" : profession);
+            t.putString("Dim", dimension == null ? "minecraft:overworld" : dimension);
+            t.putLong("Pos", pos == null ? 0L : pos.asLong());
+            t.putString("Offers", offersSummary == null ? "" : offersSummary);
+            t.putInt("OutCount", outOfStockCount);
+            t.putLong("Day", lastScannedDay);
+            t.putString("Notes", notes == null ? "" : notes);
+            return t;
+        }
+
+        public static VillagerMemoryRecord fromTag(CompoundTag t) {
+            return new VillagerMemoryRecord(
+                t.getString("Uuid"),
+                t.getString("Profession"),
+                t.getString("Dim"),
+                BlockPos.of(t.getLong("Pos")),
+                t.getString("Offers"),
+                t.getInt("OutCount"),
+                t.getLong("Day"),
+                t.getString("Notes")
+            );
+        }
+    }
+
+    public List<VillagerMemoryRecord> getVillagerMemories() {
+        return Collections.unmodifiableList(villagerMemories);
+    }
+
+    public void upsertVillagerMemory(VillagerMemoryRecord rec) {
+        if (rec == null || rec.uuid == null || rec.uuid.isBlank()) return;
+        villagerMemories.removeIf(v -> v.uuid.equals(rec.uuid));
+        villagerMemories.add(rec);
+        while (villagerMemories.size() > MAX_VILLAGERS) villagerMemories.remove(0);
+        setDirty();
+    }
+
+    public List<VillagerMemoryRecord> findVillagerMemoryByProfession(String query) {
+        if (query == null || query.isBlank()) return getVillagerMemories();
+        String q = query.trim().toLowerCase(Locale.ROOT);
+        List<VillagerMemoryRecord> out = new ArrayList<>();
+        for (VillagerMemoryRecord v : villagerMemories) {
+            if (v.profession.toLowerCase(Locale.ROOT).contains(q)
+                || v.offersSummary.toLowerCase(Locale.ROOT).contains(q)
+                || v.notes.toLowerCase(Locale.ROOT).contains(q)) {
+                out.add(v);
+            }
+        }
+        return out;
+    }
+
+    public String getLastStorageAction() { return lastStorageAction == null ? "" : lastStorageAction; }
+    public void setLastStorageAction(String action) {
+        this.lastStorageAction = action == null ? "" : (action.length() > 180 ? action.substring(0, 180) : action);
+        setDirty();
+    }
+
+    public String getLastTradingAction() { return lastTradingAction == null ? "" : lastTradingAction; }
+    public void setLastTradingAction(String action) {
+        this.lastTradingAction = action == null ? "" : (action.length() > 180 ? action.substring(0, 180) : action);
+        setDirty();
+    }
+
     public int getTotalTradesCompleted() { return totalTradesCompleted; }
     public String getLastTradeSummary() { return lastTradeSummary == null ? "" : lastTradeSummary; }
     public void recordTradeCompleted(String itemName, int count) {
         this.totalTradesCompleted++;
         this.lastTradeSummary = count + "x " + (itemName == null ? "item" : itemName);
+        this.lastTradingAction = "Traded " + this.lastTradeSummary;
+        setDirty();
+    }
+
+    public List<CompoundTag> getCognitiveMethods() {
+        return Collections.unmodifiableList(cognitiveMethods);
+    }
+
+    public void setCognitiveMethods(List<CompoundTag> entries) {
+        cognitiveMethods.clear();
+        if (entries != null) {
+            for (int i = 0; i < entries.size() && cognitiveMethods.size() < MAX_COG_METHODS; i++) {
+                CompoundTag t = entries.get(i);
+                if (t != null) cognitiveMethods.add(t.copy());
+            }
+        }
+        setDirty();
+    }
+
+    public List<CompoundTag> getCognitiveQuality() {
+        return Collections.unmodifiableList(cognitiveQuality);
+    }
+
+    public void setCognitiveQuality(List<CompoundTag> entries) {
+        cognitiveQuality.clear();
+        if (entries != null) {
+            for (int i = 0; i < entries.size() && cognitiveQuality.size() < MAX_COG_QUALITY; i++) {
+                CompoundTag t = entries.get(i);
+                if (t != null) cognitiveQuality.add(t.copy());
+            }
+        }
+        setDirty();
+    }
+
+    public Map<String, Integer> getCognitiveFailures() {
+        return Collections.unmodifiableMap(cognitiveFailures);
+    }
+
+    public void setCognitiveFailures(Map<String, Integer> failures) {
+        cognitiveFailures.clear();
+        if (failures != null) {
+            int count = 0;
+            for (Map.Entry<String, Integer> e : failures.entrySet()) {
+                if (count++ >= MAX_COG_FAILURES) break;
+                if (e.getKey() != null && !e.getKey().isBlank() && e.getValue() != null && e.getValue() > 0) {
+                    cognitiveFailures.put(e.getKey(), e.getValue());
+                }
+            }
+        }
+        setDirty();
+    }
+
+    public Map<String, Long> getCognitiveCooldowns() {
+        return Collections.unmodifiableMap(cognitiveCooldowns);
+    }
+
+    public void setCognitiveCooldowns(Map<String, Long> cooldowns) {
+        cognitiveCooldowns.clear();
+        if (cooldowns != null) {
+            int count = 0;
+            for (Map.Entry<String, Long> e : cooldowns.entrySet()) {
+                if (count++ >= MAX_COG_FAILURES) break;
+                if (e.getKey() != null && !e.getKey().isBlank() && e.getValue() != null && e.getValue() > 0L) {
+                    cognitiveCooldowns.put(e.getKey(), e.getValue());
+                }
+            }
+        }
+        setDirty();
+    }
+
+    public String getValidatedAiPlanJson() {
+        return validatedAiPlanJson == null ? "" : validatedAiPlanJson;
+    }
+
+    public long getValidatedAiPlanMs() {
+        return validatedAiPlanMs;
+    }
+
+    public void setValidatedAiPlan(String json, long createdMs) {
+        this.validatedAiPlanJson = json == null ? "" : json;
+        this.validatedAiPlanMs = createdMs;
+        setDirty();
+    }
+
+    public void clearValidatedAiPlan() {
+        if ((validatedAiPlanJson == null || validatedAiPlanJson.isEmpty()) && validatedAiPlanMs == 0L) return;
+        this.validatedAiPlanJson = "";
+        this.validatedAiPlanMs = 0L;
         setDirty();
     }
 }

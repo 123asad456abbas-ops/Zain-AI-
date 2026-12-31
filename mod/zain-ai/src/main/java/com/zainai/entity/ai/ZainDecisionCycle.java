@@ -8,14 +8,17 @@ import net.minecraft.core.BlockPos;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Explicit lightweight 7-phase autonomous decision cycle:
  * OBSERVE -> UNDERSTAND -> PLAN -> PRIORITIZE -> EXECUTE -> VERIFY -> REMEMBER.
  *
- * <p>Reuses {@link ZainSavedData#getRecentMistakes()} for bounded mistake-learning memory
- * and provides transparent explanations for natural chat ("why are you doing that?").
- * Never modifies code, never fakes task completion, and runs with zero heavy allocations.</p>
+ * <p>Per-entity transient cycle state is isolated by {@link UUID} so multiple companions
+ * never overwrite each other's active phase, goal, or transition snapshot.
+ * Authoritative task-specific verification lives in {@link com.zainai.brain.ZainCognitiveEngine}.</p>
  */
 public final class ZainDecisionCycle {
     public enum Phase {
@@ -28,95 +31,167 @@ public final class ZainDecisionCycle {
         REMEMBER
     }
 
-    private static volatile Phase lastPhase = Phase.OBSERVE;
-    private static volatile String lastGoalKey = "idle";
-    private static volatile String lastReason = "Monitoring surroundings and teammate";
-    private static volatile String lastVerification = "Ready";
-    private static volatile long lastDecisionMs = 0L;
+    private static final UUID DEFAULT_ENTITY_ID = new UUID(0L, 0L);
+    private static final int MAX_ENTITY_STATES = 32;
 
-    // Lightweight snapshot for action verification (single companion)
-    private static volatile String trackedGoalKey = "";
-    private static volatile BlockPos trackedStartPos = BlockPos.ZERO;
-    private static volatile int trackedStartItemCount = -1;
-    private static volatile long trackedStartMs = 0L;
+    private static final class CycleState {
+        volatile Phase lastPhase = Phase.OBSERVE;
+        volatile String lastGoalKey = "idle";
+        volatile String lastReason = "Monitoring surroundings and teammate";
+        volatile String lastVerification = "Ready";
+        volatile long lastDecisionMs = 0L;
+        volatile String trackedGoalKey = "";
+        volatile BlockPos trackedStartPos = BlockPos.ZERO;
+        volatile int trackedStartItemCount = -1;
+        volatile long trackedStartMs = 0L;
+
+        void reset() {
+            lastPhase = Phase.OBSERVE;
+            lastGoalKey = "idle";
+            lastReason = "Monitoring surroundings and teammate";
+            lastVerification = "Ready";
+            lastDecisionMs = 0L;
+            trackedGoalKey = "";
+            trackedStartPos = BlockPos.ZERO;
+            trackedStartItemCount = -1;
+            trackedStartMs = 0L;
+        }
+    }
+
+    private static final Map<UUID, CycleState> STATES = new ConcurrentHashMap<>();
+    private static volatile UUID lastEntityId = DEFAULT_ENTITY_ID;
 
     private ZainDecisionCycle() {}
 
-    public static void recordDecision(ZainSavedData data, Phase phase, String goalKey, String reason) {
-        if (phase != null) lastPhase = phase;
-        if (goalKey != null && !goalKey.isBlank()) lastGoalKey = goalKey;
+    private static CycleState stateFor(UUID entityId) {
+        UUID key = entityId == null ? lastEntityId : entityId;
+        if (entityId != null && !DEFAULT_ENTITY_ID.equals(entityId)) {
+            lastEntityId = entityId;
+        }
+        CycleState existing = STATES.get(key);
+        if (existing != null) return existing;
+        if (STATES.size() >= MAX_ENTITY_STATES) {
+            var it = STATES.keySet().iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            }
+        }
+        return STATES.computeIfAbsent(key, k -> new CycleState());
+    }
+
+    public static void recordDecision(UUID entityId, ZainSavedData data, Phase phase, String goalKey, String reason) {
+        CycleState st = stateFor(entityId);
+        if (phase != null) st.lastPhase = phase;
+        if (goalKey != null && !goalKey.isBlank()) st.lastGoalKey = goalKey;
         if (reason != null && !reason.isBlank()) {
-            lastReason = reason;
+            st.lastReason = reason;
             if (data != null) {
                 data.setLastDecisionReason(reason);
             }
         }
-        lastDecisionMs = System.currentTimeMillis();
+        st.lastDecisionMs = System.currentTimeMillis();
+    }
+
+    public static void recordDecision(ZainSavedData data, Phase phase, String goalKey, String reason) {
+        recordDecision(null, data, phase, goalKey, reason);
+    }
+
+    public static void beginTrackingAction(UUID entityId, String goalKey, BlockPos startPos, int startItemCount) {
+        CycleState st = stateFor(entityId);
+        st.trackedGoalKey = goalKey == null ? "" : goalKey;
+        st.trackedStartPos = startPos == null ? BlockPos.ZERO : startPos.immutable();
+        st.trackedStartItemCount = startItemCount;
+        st.trackedStartMs = System.currentTimeMillis();
     }
 
     public static void beginTrackingAction(String goalKey, BlockPos startPos, int startItemCount) {
-        trackedGoalKey = goalKey == null ? "" : goalKey;
-        trackedStartPos = startPos == null ? BlockPos.ZERO : startPos.immutable();
-        trackedStartItemCount = startItemCount;
-        trackedStartMs = System.currentTimeMillis();
+        beginTrackingAction(null, goalKey, startPos, startItemCount);
+    }
+
+    public static void resetEntityState(UUID entityId) {
+        if (entityId == null) return;
+        CycleState removed = STATES.remove(entityId);
+        if (removed != null) removed.reset();
+        if (entityId.equals(lastEntityId)) {
+            lastEntityId = DEFAULT_ENTITY_ID;
+        }
+    }
+
+    public static void resetSessionState() {
+        STATES.clear();
+        lastEntityId = DEFAULT_ENTITY_ID;
     }
 
     /**
-     * Verifies whether a tracked goal genuinely progressed (items gained or distance covered).
-     * Never claims completion if the real counter did not improve.
+     * Lightweight transition recorder. Never claims task success from generic
+     * inventory growth or unrelated movement — authoritative task-specific verification
+     * lives exclusively in {@link com.zainai.brain.ZainCognitiveEngine#verifyPendingAction}.
      */
-    public static void verifyTrackedAction(ZainSavedData data, String currentGoalKey, BlockPos nowPos, int nowItemCount) {
-        if (trackedGoalKey.isEmpty()) return;
-        if (currentGoalKey != null && currentGoalKey.equals(trackedGoalKey)) return;
+    public static void verifyTrackedAction(UUID entityId, ZainSavedData data, String currentGoalKey, BlockPos nowPos, int nowItemCount) {
+        CycleState st = stateFor(entityId);
+        if (st.trackedGoalKey.isEmpty()) return;
+        if (currentGoalKey != null && currentGoalKey.equals(st.trackedGoalKey)) return;
 
-        long elapsedMs = System.currentTimeMillis() - trackedStartMs;
-        boolean verified = false;
+        long elapsedMs = System.currentTimeMillis() - st.trackedStartMs;
         String summary;
 
-        if (trackedStartItemCount >= 0 && nowItemCount > trackedStartItemCount) {
-            int gained = nowItemCount - trackedStartItemCount;
-            verified = true;
-            summary = "Verified +" + gained + " items for " + trackedGoalKey;
-        } else if (nowPos != null && trackedStartPos.distSqr(nowPos) >= 36.0D) {
-            verified = true;
-            summary = "Verified travel to new area for " + trackedGoalKey;
-        } else if (elapsedMs > 45_000L) {
-            summary = "Unverified progress on " + trackedGoalKey + " after " + (elapsedMs / 1000L) + "s";
+        if (elapsedMs > 45_000L) {
+            summary = "Unverified transition off '" + st.trackedGoalKey + "' after " + (elapsedMs / 1000L) + "s";
             if (data != null && ZainConfig.COMMON.enableMistakeLearning.get()) {
-                data.recordMistake("No measurable progress on '" + trackedGoalKey + "' — re-plan route or check resources.");
+                data.recordMistake("Transitioned off '" + st.trackedGoalKey + "' without task-specific completion — check route or prerequisites.");
             }
         } else {
-            summary = "Switched cleanly from " + trackedGoalKey;
+            summary = "Switched cleanly from " + st.trackedGoalKey;
         }
 
-        lastPhase = verified ? Phase.REMEMBER : Phase.VERIFY;
-        lastVerification = summary;
-        trackedGoalKey = "";
-        trackedStartItemCount = -1;
+        st.lastPhase = Phase.VERIFY;
+        st.lastVerification = summary;
+        st.trackedGoalKey = "";
+        st.trackedStartPos = BlockPos.ZERO;
+        st.trackedStartItemCount = -1;
+        st.trackedStartMs = 0L;
     }
 
-    public static void recordLessonIfEnabled(ZainSavedData data, String causeLesson) {
+    public static void verifyTrackedAction(ZainSavedData data, String currentGoalKey, BlockPos nowPos, int nowItemCount) {
+        verifyTrackedAction(null, data, currentGoalKey, nowPos, nowItemCount);
+    }
+
+    public static void recordLessonIfEnabled(UUID entityId, ZainSavedData data, String causeLesson) {
         if (data == null || causeLesson == null || causeLesson.isBlank()) return;
         if (!ZainConfig.COMMON.enableMistakeLearning.get()) return;
-        lastPhase = Phase.REMEMBER;
-        lastVerification = "Lesson recorded";
+        CycleState st = stateFor(entityId);
+        st.lastPhase = Phase.REMEMBER;
+        st.lastVerification = "Lesson recorded";
         data.recordMistake(causeLesson);
     }
 
-    public static String buildSnapshotSummary(ZainSavedData data) {
-        String reason = !lastReason.isBlank() ? lastReason
+    public static void recordLessonIfEnabled(ZainSavedData data, String causeLesson) {
+        recordLessonIfEnabled(null, data, causeLesson);
+    }
+
+    public static String buildSnapshotSummary(UUID entityId, ZainSavedData data) {
+        CycleState st = stateFor(entityId);
+        String reason = !st.lastReason.isBlank() ? st.lastReason
             : (data != null && !data.getLastDecisionReason().isBlank() ? data.getLastDecisionReason() : "Observing world");
-        return "Cycle[" + lastPhase.name() + "] Goal=" + lastGoalKey
+        return "Cycle[" + st.lastPhase.name() + "] Goal=" + st.lastGoalKey
             + " | Why: " + reason
-            + " | Verify: " + lastVerification;
+            + " | Verify: " + st.lastVerification;
+    }
+
+    public static String buildSnapshotSummary(ZainSavedData data) {
+        return buildSnapshotSummary(null, data);
     }
 
     public static String buildExplanation(ZainEntity zain, ZainSavedData data) {
-        String task = zain.getCurrentTask();
-        String safeTask = (task == null || task.isBlank()) ? zain.getZainState().getLabel() : task;
+        CycleState st = stateFor(zain != null ? zain.getUUID() : null);
+        String task = zain != null ? zain.getCurrentTask() : "";
+        String safeTask = (task == null || task.isBlank())
+            ? (zain != null ? zain.getZainState().getLabel() : "Idle")
+            : task;
         String reason = (data != null && !data.getLastDecisionReason().isBlank())
             ? data.getLastDecisionReason()
-            : lastReason;
+            : st.lastReason;
         String objPart = (data != null && !data.getSharedObjectiveTitle().isBlank())
             ? " | Shared goal: " + data.getSharedObjectiveTitle()
             : "";

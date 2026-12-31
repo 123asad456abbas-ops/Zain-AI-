@@ -40,6 +40,13 @@ public final class C2SZainBuildActionPacket {
             ServerPlayer player = ctx.getSender();
             if (player == null) return;
             ZainSavedData data = ZainSavedData.get(player.serverLevel());
+            if (!C2SZainCommandPacket.hasControlPermission(player, data)) {
+                player.displayClientMessage(
+                    net.minecraft.network.chat.Component.literal("§c[Zain] §fOnly the companion owner can approve or cancel builds."),
+                    false
+                );
+                return;
+            }
             ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
             BuildPlan plan = data.getActiveBuildPlan();
             if (plan == null) return;

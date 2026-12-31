@@ -28,9 +28,24 @@ public final class DimensionFollowEvents {
         com.zainai.entity.ai.ZainTabListManager.syncToPlayer(player);
         com.zainai.entity.ai.ZainTpaManager.onPlayerChangedDimension(dest, player);
 
+        com.zainai.data.ZainSavedData data = com.zainai.data.ZainSavedData.get(dest);
+        String destDim = dest.dimension().location().toString();
+        if (data.getPortalPos(destDim) == null) {
+            data.setPortalPos(destDim, player.blockPosition());
+        }
+        long pDay = com.zainai.entity.ai.ZainCampaignManager.getWorldDay(dest);
+        data.getChronicle().appendMilestone(
+            pDay, destDim,
+            com.zainai.data.ZainWorldChronicle.EventType.SPATIAL,
+            "Entered dimension: " + destDim.replace("minecraft:", ""),
+            player.blockPosition().toShortString(),
+            com.zainai.data.ZainWorldChronicle.VerificationStatus.CONFIRMED,
+            "portal_event"
+        );
+        data.setDirty();
+
         ZainEntity zain = ZainEntity.findExisting(dest);
         if (zain == null || !zain.isAlive()) return;
-        com.zainai.data.ZainSavedData data = com.zainai.data.ZainSavedData.get(dest);
         if (data.isPendingRespawn()) return;
         if (zain.getZainState() != ZainState.FOLLOW && zain.getZainState() != ZainState.RETURN_TO_PLAYER) {
             return;

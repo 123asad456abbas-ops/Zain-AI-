@@ -100,6 +100,31 @@ public final class BuildPlan {
     }
     public boolean isComplete() { return currentIndex >= steps.size(); }
 
+    public int getRemainingBlockCount() {
+        return Math.max(0, steps.size() - currentIndex);
+    }
+
+    public int getCompletionPercent() {
+        if (steps.isEmpty()) return 0;
+        return Math.min(100, Math.round((currentIndex * 100.0f) / steps.size()));
+    }
+
+    /** Maps the next pending BuildStep's layer to the 7 human-readable construction stages. */
+    public String getCurrentStageName() {
+        if (isComplete()) return "Final Inspection";
+        BuildStep next = peekNextStep();
+        if (next == null || next.getLayer() == null) return "Foundation";
+        return switch (next.getLayer().trim().toLowerCase()) {
+            case "terrain", "clear", "prep", "support", "pillar", "foundation", "path" -> "Foundation";
+            case "floor", "garden" -> "Floor";
+            case "walls", "structure", "porch" -> "Walls";
+            case "door", "window", "openings" -> "Doors & Windows";
+            case "roof", "chimney" -> "Roof";
+            case "interior", "decor", "lighting", "finishing" -> "Interior";
+            default -> "Walls";
+        };
+    }
+
     public BuildPlan withRebasedOriginAndSteps(BlockPos newOrigin, List<BuildStep> newSteps, int foundationY) {
         BuildPlan copy = new BuildPlan(name, explanation, newOrigin, newSteps, approved, previewEnabled);
         copy.setCurrentIndex(0);

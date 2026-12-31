@@ -1,5 +1,6 @@
 package com.zainai.entity.ai;
 
+import com.zainai.brain.ZainBrainCore;
 import com.zainai.building.BlueprintParser;
 import com.zainai.building.BuildPlan;
 import com.zainai.config.ZainConfig;
@@ -8,6 +9,7 @@ import com.zainai.entity.ZainEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
@@ -48,6 +50,30 @@ public final class ZainEconomyManager {
         public String getDisplayName() { return displayName; }
     }
 
+    public enum StorageGroup {
+        BUILDING_BLOCKS("Building Blocks"),
+        WOOD_AND_LOGS("Wood and Logs"),
+        ORES_AND_MINERALS("Ores and Minerals"),
+        TOOLS_AND_WEAPONS("Tools and Weapons"),
+        ARMOUR("Armour"),
+        FOOD("Food"),
+        FARMING_MATERIALS("Farming Materials"),
+        MOB_DROPS("Mob Drops"),
+        REDSTONE_COMPONENTS("Redstone Components"),
+        VALUABLE_ITEMS("Valuable Items"),
+        MISCELLANEOUS_ITEMS("Miscellaneous Items");
+
+        private final String displayName;
+        StorageGroup(String displayName) { this.displayName = displayName; }
+        public String getDisplayName() { return displayName; }
+    }
+
+    public record BuildPrepResult(
+        int pulledFromStorage,
+        Map<String, Integer> missingMaterials,
+        String summary
+    ) {}
+
     public record ResourceNeed(
         String key,
         String label,
@@ -62,6 +88,80 @@ public final class ZainEconomyManager {
     ) {}
 
     private ZainEconomyManager() {}
+
+    public static StorageGroup classifyStorageGroup(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return StorageGroup.MISCELLANEOUS_ITEMS;
+        Item item = stack.getItem();
+        if (ZainInventoryManager.isRareItem(item) || item == Items.EMERALD || item == Items.DIAMOND
+            || item == Items.NETHERITE_INGOT || item == Items.ENCHANTED_BOOK || item == Items.TOTEM_OF_UNDYING
+            || item == Items.NETHER_STAR) {
+            return StorageGroup.VALUABLE_ITEMS;
+        }
+        if (item instanceof ArmorItem) return StorageGroup.ARMOUR;
+        if (ZainInventoryManager.isToolOrWeapon(stack) || item == Items.SHIELD || item == Items.BOW
+            || item == Items.CROSSBOW || item == Items.TRIDENT) {
+            return StorageGroup.TOOLS_AND_WEAPONS;
+        }
+        if (item.isEdible()) return StorageGroup.FOOD;
+        if (stack.is(ItemTags.LOGS) || stack.is(ItemTags.PLANKS) || stack.is(ItemTags.WOODEN_SLABS)
+            || stack.is(ItemTags.WOODEN_STAIRS) || stack.is(ItemTags.WOODEN_FENCES)
+            || stack.is(ItemTags.WOODEN_DOORS) || item == Items.STICK) {
+            return StorageGroup.WOOD_AND_LOGS;
+        }
+        String path = BuiltInRegistries.ITEM.getKey(item).getPath().toLowerCase(Locale.ROOT);
+        if (path.contains("redstone") || path.equals("repeater") || path.equals("comparator")
+            || path.equals("piston") || path.equals("sticky_piston") || path.equals("observer")
+            || path.equals("hopper") || path.equals("dropper") || path.equals("dispenser")
+            || path.equals("lever") || path.contains("pressure_plate") || path.contains("button")
+            || path.equals("daylight_detector") || path.equals("tripwire_hook")) {
+            return StorageGroup.REDSTONE_COMPONENTS;
+        }
+        if (path.contains("seed") || path.contains("sapling") || path.equals("wheat")
+            || path.equals("bone_meal") || path.equals("sugar_cane") || path.equals("bamboo")
+            || path.equals("pumpkin") || path.equals("melon") || path.equals("cocoa_beans")
+            || path.equals("nether_wart") || path.equals("farmland")) {
+            return StorageGroup.FARMING_MATERIALS;
+        }
+        if (path.equals("rotten_flesh") || path.equals("bone") || path.equals("string")
+            || path.equals("gunpowder") || path.equals("spider_eye") || path.equals("ender_pearl")
+            || path.equals("blaze_rod") || path.equals("ghast_tear") || path.equals("slime_ball")
+            || path.equals("magma_cream") || path.equals("feather") || path.equals("leather")
+            || path.equals("phantom_membrane") || path.equals("arrow")) {
+            return StorageGroup.MOB_DROPS;
+        }
+        if (path.contains("raw_iron") || path.contains("iron_ingot") || path.contains("raw_gold")
+            || path.contains("gold_ingot") || path.contains("raw_copper") || path.contains("copper_ingot")
+            || path.contains("coal") || path.equals("charcoal") || path.contains("lapis")
+            || path.contains("quartz") || path.contains("amethyst") || path.endsWith("_ore")
+            || path.equals("iron_nugget") || path.equals("gold_nugget")) {
+            return StorageGroup.ORES_AND_MINERALS;
+        }
+        if (path.contains("cobblestone") || path.equals("stone") || path.contains("deepslate")
+            || path.contains("stone_brick") || path.contains("sand") || path.contains("gravel")
+            || path.contains("dirt") || path.contains("glass") || path.contains("brick")
+            || path.contains("concrete") || path.contains("terracotta") || path.contains("granite")
+            || path.contains("diorite") || path.contains("andesite") || path.contains("slab")
+            || path.contains("stairs") || path.contains("wall") || path.contains("obsidian")) {
+            return StorageGroup.BUILDING_BLOCKS;
+        }
+        return StorageGroup.MISCELLANEOUS_ITEMS;
+    }
+
+    public static String mapGroupToLegacyCategory(StorageGroup group) {
+        if (group == null) return "misc";
+        return switch (group) {
+            case WOOD_AND_LOGS -> "wood";
+            case BUILDING_BLOCKS -> "stone";
+            case ORES_AND_MINERALS -> "ores";
+            case FOOD -> "food";
+            case TOOLS_AND_WEAPONS, ARMOUR -> "tools";
+            case VALUABLE_ITEMS -> "rare";
+            case FARMING_MATERIALS -> "farming";
+            case MOB_DROPS -> "mob_drops";
+            case REDSTONE_COMPONENTS -> "redstone";
+            case MISCELLANEOUS_ITEMS -> "misc";
+        };
+    }
 
     public static String categorizeItem(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return "misc";
@@ -605,5 +705,330 @@ public final class ZainEconomyManager {
             sb.append("]");
         }
         return sb.toString();
+    }
+
+    /**
+     * Searches Zain's backpack AND confirmed chest records for an item query.
+     * Distinguishes confirmed same-dimension loaded containers from unknown/unloaded ones.
+     */
+    public static String findExactItemLocations(ZainSavedData data, ZainEntity zain, ServerLevel sl, String rawQuery) {
+        if (data == null || sl == null || rawQuery == null || rawQuery.isBlank()) return "Specify an item name to find.";
+        String q = rawQuery.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+        int bagTotal = 0;
+        if (zain != null) {
+            SimpleContainer bp = zain.getBackpack();
+            for (int i = 0; i < bp.getContainerSize(); i++) {
+                ItemStack st = bp.getItem(i);
+                if (st.isEmpty()) continue;
+                String p = BuiltInRegistries.ITEM.getKey(st.getItem()).getPath().toLowerCase(Locale.ROOT);
+                if (p.contains(q) || st.getHoverName().getString().toLowerCase(Locale.ROOT).contains(rawQuery.toLowerCase(Locale.ROOT))) {
+                    bagTotal += st.getCount();
+                }
+            }
+        }
+        int confirmedChests = 0;
+        int unloadedChests = 0;
+        int otherDimChests = 0;
+        List<String> hits = new ArrayList<>();
+        for (Map.Entry<Long, Map<String, Integer>> entry : data.getAllStorageItemCounts().entrySet()) {
+            BlockPos pos = BlockPos.of(entry.getKey());
+            if (!matchesDimension(data, sl, pos)) {
+                otherDimChests++;
+                continue;
+            }
+            if (!sl.hasChunkAt(pos)) {
+                unloadedChests++;
+                continue;
+            }
+            for (Map.Entry<String, Integer> ie : entry.getValue().entrySet()) {
+                if (ie.getKey().toLowerCase(Locale.ROOT).contains(q)) {
+                    confirmedChests += ie.getValue();
+                    if (hits.size() < 4) {
+                        hits.add(ie.getValue() + "x " + ie.getKey().replace('_', ' ') + " @ " + pos.toShortString());
+                    }
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("Lookup '").append(rawQuery.trim()).append("': Bag=").append(bagTotal)
+          .append(", ConfirmedChests=").append(confirmedChests);
+        if (!hits.isEmpty()) sb.append(" [").append(String.join("; ", hits)).append("]");
+        if (unloadedChests > 0) sb.append(" | ").append(unloadedChests).append(" chunk(s) unloaded");
+        if (otherDimChests > 0) sb.append(" | ").append(otherDimChests).append(" in other dim");
+        if (bagTotal == 0 && confirmedChests == 0 && hits.isEmpty()) {
+            sb.append(" (no confirmed stock found — scan chests first)");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Organizes Zain's non-protected, non-valuable, non-build-reserved backpack items into
+     * matching known storage containers. Never discards valuables or dumps into unmatched chests.
+     */
+    public static String organizeBackpackIntoStorage(ZainEntity zain, ServerLevel sl, ZainSavedData data) {
+        if (zain == null || sl == null || data == null) return "Storage organize unavailable (Zain offline).";
+        auditAllBaseStorage(zain, sl, false);
+        SimpleContainer bp = zain.getBackpack();
+        int movedStacks = 0;
+        int movedItems = 0;
+        Set<String> unmatchedGroups = new LinkedHashSet<>();
+        Set<BlockPos> touched = new LinkedHashSet<>();
+        BlockPos origin = zain.blockPosition();
+        double maxDistSq = 32.0 * 32.0;
+
+        for (int i = 0; i < bp.getContainerSize(); i++) {
+            ItemStack st = bp.getItem(i);
+            if (st.isEmpty()) continue;
+            // Safety: never auto-deposit protected reserves, rare/valuables, or active BuildPlan supplies
+            if (isProtectedReserve(zain, data, st) || isReservedForBuildPlan(data, st)) continue;
+            StorageGroup group = classifyStorageGroup(st);
+            if (group == StorageGroup.VALUABLE_ITEMS || group == StorageGroup.TOOLS_AND_WEAPONS || group == StorageGroup.ARMOUR) continue;
+            String catKey = mapGroupToLegacyCategory(group);
+            String itemPath = BuiltInRegistries.ITEM.getKey(st.getItem()).getPath().toLowerCase(Locale.ROOT);
+
+            // 1) Prefer chest already holding this exact item; 2) fall back to matching category chest
+            List<BlockPos> exactCandidates = new ArrayList<>();
+            for (Map.Entry<Long, Map<String, Integer>> e : data.getAllStorageItemCounts().entrySet()) {
+                if (e.getValue().containsKey(itemPath)) exactCandidates.add(BlockPos.of(e.getKey()));
+            }
+            BlockPos dest = pickNearestValidChest(data, sl, origin, maxDistSq, exactCandidates, ZainInventoryManager::containerHasFreeSpace);
+            if (dest == null) {
+                dest = pickNearestValidChest(data, sl, origin, maxDistSq, data.getStorageLocationList(catKey), ZainInventoryManager::containerHasFreeSpace);
+            }
+            if (dest == null) {
+                unmatchedGroups.add(group.getDisplayName());
+                continue;
+            }
+            Container c = ZainBlockInteractHelper.resolveContainer(sl, dest);
+            if (c == null) continue;
+            int before = st.getCount();
+            ItemStack remaining = insertIntoContainer(c, st.copy());
+            int moved = before - remaining.getCount();
+            if (moved > 0) {
+                bp.setItem(i, remaining);
+                movedItems += moved;
+                movedStacks++;
+                touched.add(dest);
+            }
+        }
+
+        for (BlockPos tp : touched) {
+            Container c = ZainBlockInteractHelper.resolveContainer(sl, tp);
+            if (c != null) indexContainer(sl, tp, c);
+        }
+        String summary = "Organized " + movedItems + " item(s) (" + movedStacks + " stack(s)) into " + touched.size() + " chest(s).";
+        if (!unmatchedGroups.isEmpty()) {
+            summary += " No matching chest found for: " + String.join(", ", unmatchedGroups) + ".";
+        }
+        if (movedItems > 0) {
+            data.addJournalEntry(new ZainBrainCore.JournalEntry(
+                ZainBrainCore.JournalType.RESOURCE, summary,
+                sl.dimension().location().toString(), origin, ZainCampaignManager.getWorldDay(sl)));
+        }
+        data.setLastStorageAction(summary);
+        zain.syncSnapshotToOwner();
+        return summary;
+    }
+
+    /**
+     * Physically retrieves up to neededCount of matching items from confirmed loaded chests into Zain's backpack.
+     * Re-indexes every modified chest so inventory and storage counts remain accurate.
+     */
+    public static int retrieveMaterialFromStorage(ZainEntity zain, ServerLevel sl, ZainSavedData data, String itemQuery, int neededCount) {
+        if (zain == null || sl == null || data == null || itemQuery == null || itemQuery.isBlank() || neededCount <= 0) return 0;
+        String q = itemQuery.trim().toLowerCase(Locale.ROOT).replace("minecraft:", "");
+        SimpleContainer bp = zain.getBackpack();
+        int remaining = neededCount;
+        int pulledTotal = 0;
+
+        for (BlockPos pos : data.getAllUniqueIndexedChests()) {
+            if (remaining <= 0) break;
+            if (!matchesDimension(data, sl, pos) || !sl.hasChunkAt(pos)) continue;
+            Container c = ZainBlockInteractHelper.resolveContainer(sl, pos);
+            if (c == null) continue;
+            boolean modified = false;
+            for (int i = 0; i < c.getContainerSize() && remaining > 0; i++) {
+                ItemStack slot = c.getItem(i);
+                if (slot.isEmpty()) continue;
+                String p = BuiltInRegistries.ITEM.getKey(slot.getItem()).getPath().toLowerCase(Locale.ROOT);
+                if (!p.equals(q) && !p.contains(q.replace(' ', '_'))) continue;
+                int take = Math.min(remaining, slot.getCount());
+                ItemStack copy = slot.copy();
+                copy.setCount(take);
+                ItemStack leftover = bp.addItem(copy);
+                int actuallyAdded = take - leftover.getCount();
+                if (actuallyAdded > 0) {
+                    slot.shrink(actuallyAdded);
+                    c.setItem(i, slot.isEmpty() ? ItemStack.EMPTY : slot);
+                    remaining -= actuallyAdded;
+                    pulledTotal += actuallyAdded;
+                    modified = true;
+                }
+            }
+            if (modified) {
+                c.setChanged();
+                indexContainer(sl, pos, c);
+            }
+        }
+        if (pulledTotal > 0) {
+            data.setLastStorageAction("Retrieved " + pulledTotal + "x " + q.replace('_', ' ') + " from storage.");
+            zain.syncSnapshotToOwner();
+        }
+        return pulledTotal;
+    }
+
+    /**
+     * Cross-system bridge (System 1 Storage -> System 2 Building):
+     * Calculates required blocks vs real inventory & confirmed storage, physically retrieves
+     * available materials from loaded chests into Zain's backpack, and returns exact shortages.
+     */
+    public static BuildPrepResult prepareMaterialsForBuild(
+        ZainEntity zain, ServerLevel sl, ServerPlayer player, ZainSavedData data, BuildPlan plan
+    ) {
+        if (plan == null) return new BuildPrepResult(0, Map.of(), "No active BuildPlan to prepare materials for.");
+        if (zain != null && sl != null) auditAllBaseStorage(zain, sl, false);
+
+        Map<String, Integer> req = plan.getMaterialCounts();
+        Map<String, Integer> missing = new LinkedHashMap<>();
+        int pulledTotal = 0;
+
+        for (Map.Entry<String, Integer> e : req.entrySet()) {
+            String fullKey = e.getKey();
+            String shortKey = fullKey.replace("minecraft:", "").toLowerCase(Locale.ROOT);
+            int need = e.getValue();
+            Block b = BlueprintParser.resolveBlock(fullKey);
+            Item item = b.asItem();
+            if (item == null || item == Items.AIR) {
+                missing.put(shortKey, need);
+                continue;
+            }
+            int haveBag = zain != null ? ZainInventoryManager.countItem(zain.getBackpack(), item) : 0;
+            int havePlayer = player != null ? countItemInContainer(player.getInventory(), item) : 0;
+            int deficit = need - (haveBag + havePlayer);
+            if (deficit > 0 && zain != null && sl != null) {
+                int pulled = retrieveMaterialFromStorage(zain, sl, data, shortKey, deficit);
+                pulledTotal += pulled;
+                deficit -= pulled;
+            }
+            if (deficit > 0) {
+                missing.put(shortKey, deficit);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("Prep '").append(plan.getName()).append("': pulled ").append(pulledTotal).append(" item(s) from storage. ");
+        if (missing.isEmpty()) {
+            sb.append("All required materials ready!");
+        } else {
+            sb.append("Still missing: ");
+            int shown = 0;
+            for (Map.Entry<String, Integer> me : missing.entrySet()) {
+                if (shown >= 5) {
+                    sb.append("...");
+                    break;
+                }
+                if (shown > 0) sb.append(", ");
+                sb.append(me.getValue()).append("x ").append(me.getKey().replace('_', ' '));
+                shown++;
+            }
+        }
+        String msg = sb.toString();
+        data.setLastStorageAction(msg);
+        return new BuildPrepResult(pulledTotal, missing, msg);
+    }
+
+    private static int countItemInContainer(Container container, Item item) {
+        if (container == null || item == null) return 0;
+        int total = 0;
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            ItemStack st = container.getItem(i);
+            if (!st.isEmpty() && st.is(item)) total += st.getCount();
+        }
+        return total;
+    }
+
+    /** Builds a compact confirmed-stock summary across storage groups for the Inventory dashboard tab. */
+    public static String buildStorageCategorySummary(ZainSavedData data, ZainEntity zain, ServerLevel sl) {
+        if (data == null || sl == null) return "Storage summary unavailable";
+        int wood = getChestStockCount(data, sl, "wood") + (zain != null ? ZainResourcePlanner.countAllWoodValue(zain.getBackpack()) : 0);
+        int stone = getChestStockCount(data, sl, "stone") + (zain != null ? ZainResourcePlanner.countCobbleAndStone(zain.getBackpack()) : 0);
+        int iron = getChestStockCount(data, sl, "iron") + (zain != null ? ZainResourcePlanner.countIron(zain.getBackpack()) : 0);
+        int food = getChestStockCount(data, sl, "food") + (zain != null ? ZainResourcePlanner.countAllFood(zain.getBackpack()) : 0);
+        int coal = getChestStockCount(data, sl, "coal") + (zain != null ? ZainResourcePlanner.countFuel(zain.getBackpack()) : 0);
+        int emerald = getChestStockCount(data, sl, "emerald") + (zain != null ? ZainInventoryManager.countItem(zain.getBackpack(), Items.EMERALD) : 0);
+        return "Wood:" + wood + " Stone:" + stone + " Iron:" + iron + " Food:" + food + " Coal:" + coal + " Em:" + emerald;
+    }
+
+    private static ItemStack insertIntoContainer(Container c, ItemStack stack) {
+        ItemStack rem = stack.copy();
+        // First merge into matching existing stacks
+        for (int i = 0; i < c.getContainerSize() && !rem.isEmpty(); i++) {
+            ItemStack cur = c.getItem(i);
+            if (!cur.isEmpty() && ItemStack.isSameItemSameTags(cur, rem) && cur.getCount() < cur.getMaxStackSize()) {
+                int space = cur.getMaxStackSize() - cur.getCount();
+                int put = Math.min(space, rem.getCount());
+                cur.grow(put);
+                rem.shrink(put);
+            }
+        }
+        // Then fill empty slots
+        for (int i = 0; i < c.getContainerSize() && !rem.isEmpty(); i++) {
+            if (c.getItem(i).isEmpty()) {
+                int put = Math.min(c.getMaxStackSize(), rem.getCount());
+                ItemStack toPut = rem.copy();
+                toPut.setCount(put);
+                c.setItem(i, toPut);
+                rem.shrink(put);
+            }
+        }
+        c.setChanged();
+        return rem;
+    }
+
+    /**
+     * Handles real Storage Intelligence commands from Dashboard or Chat. Returns null if not a storage command.
+     */
+    public static String tryHandleStorageCommand(String rawCmd, ZainEntity zain, ServerLevel sl, ServerPlayer player, ZainSavedData data) {
+        if (rawCmd == null || rawCmd.isBlank() || sl == null || data == null) return null;
+        String lower = rawCmd.trim().toLowerCase(Locale.ROOT);
+        if (lower.contains("organize") && (lower.contains("storage") || lower.contains("chest") || lower.contains("inventory"))) {
+            return organizeBackpackIntoStorage(zain, sl, data);
+        }
+        if (lower.contains("deposit") && (lower.contains("unnecessary") || lower.contains("surplus") || lower.contains("extra"))) {
+            return organizeBackpackIntoStorage(zain, sl, data);
+        }
+        if (lower.contains("check") && lower.contains("food") && lower.contains("storage")) {
+            int chestFood = getChestStockCount(data, sl, "food");
+            int bagFood = zain != null ? getBackpackStockCount(zain.getBackpack(), "food") : 0;
+            return "Food Storage: Bag=" + bagFood + ", ConfirmedChests=" + chestFood + " (Total=" + (bagFood + chestFood) + ").";
+        }
+        if (lower.contains("check") && lower.contains("building material")) {
+            int wood = getChestStockCount(data, sl, "wood") + (zain != null ? ZainResourcePlanner.countAllWoodValue(zain.getBackpack()) : 0);
+            int stone = getChestStockCount(data, sl, "stone") + (zain != null ? ZainResourcePlanner.countCobbleAndStone(zain.getBackpack()) : 0);
+            int iron = getChestStockCount(data, sl, "iron") + (zain != null ? ZainResourcePlanner.countIron(zain.getBackpack()) : 0);
+            return "Building Materials (confirmed): Wood=" + wood + ", Stone/Cobble=" + stone + ", Iron=" + iron + ".";
+        }
+        if (lower.startsWith("find my ") || lower.startsWith("where is my ") || lower.startsWith("where are my ")) {
+            String item = lower.replaceFirst("^(find my|where is my|where are my)\\s+", "").replace("?", "").trim();
+            if (!item.contains("villager") && !item.contains("librarian") && !item.contains("emerald trade")) {
+                return findExactItemLocations(data, zain, sl, item);
+            }
+        }
+        if (lower.startsWith("bring me ") || lower.startsWith("get me ") || lower.startsWith("fetch ")) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^(?:bring me|get me|fetch)\\s+(?:(\\d+)\\s+)?(.+)$").matcher(lower);
+            if (m.matches()) {
+                int qty = 16;
+                if (m.group(1) != null) {
+                    try { qty = Math.max(1, Math.min(256, Integer.parseInt(m.group(1)))); } catch (NumberFormatException ignored) {}
+                }
+                String query = m.group(2).trim().replace("from storage", "").replace("from chest", "").trim();
+                int pulled = retrieveMaterialFromStorage(zain, sl, data, query, qty);
+                if (pulled > 0 && player != null && zain != null) {
+                    return "Pulled " + pulled + "x " + query + " from confirmed storage into Zain's backpack.";
+                }
+                return "Could not find loaded chest stock matching '" + query + "' (scan chests or check chunk loading).";
+            }
+        }
+        return null;
     }
 }

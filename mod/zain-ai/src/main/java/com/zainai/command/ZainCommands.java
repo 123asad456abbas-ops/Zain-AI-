@@ -519,7 +519,9 @@ public final class ZainCommands {
             .then(Commands.literal("decision").executes(ctx -> {
                 ServerPlayer player = ctx.getSource().getPlayerOrException();
                 ZainSavedData data = ZainSavedData.get(player.serverLevel());
-                String summary = com.zainai.entity.ai.ZainDecisionCycle.buildSnapshotSummary(data);
+                ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                String summary = com.zainai.entity.ai.ZainDecisionCycle.buildSnapshotSummary(
+                    zain != null ? zain.getUUID() : null, data);
                 ctx.getSource().sendSuccess(() -> Component.literal("§b" + summary), false);
                 return 1;
             }))
@@ -1415,20 +1417,30 @@ public final class ZainCommands {
                 .then(Commands.literal("pause").executes(ctx -> {
                     ServerPlayer player = ctx.getSource().getPlayerOrException();
                     ZainSavedData data = ZainSavedData.get(player.serverLevel());
-                    com.zainai.brain.ZainBrainCore.pauseActiveTask(data, "Paused via /zain brain pause");
-                    data.setAutonomyPaused(true);
                     ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
-                    if (zain != null) zain.setAutonomousTaskActive(false);
-                    ctx.getSource().sendSuccess(() -> Component.literal("§eBrain 2.0 autonomous activities PAUSED. Use /zain brain resume to continue."), false);
+                    com.zainai.brain.ZainUnifiedBrainEngine.handleOwnerPause(zain, player.serverLevel(), data, "Paused via /zain brain pause");
+                    ctx.getSource().sendSuccess(() -> Component.literal("§eUnified Brain autonomous activities PAUSED. Use /zain brain resume to continue."), false);
                     return 1;
                 }))
                 .then(Commands.literal("resume").executes(ctx -> {
                     ServerPlayer player = ctx.getSource().getPlayerOrException();
                     ZainSavedData data = ZainSavedData.get(player.serverLevel());
-                    data.setAutonomyPaused(false);
                     ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
                     if (zain != null) zain.setAutonomous(true);
-                    ctx.getSource().sendSuccess(() -> Component.literal("§aBrain 2.0 autonomous activities RESUMED."), false);
+                    com.zainai.brain.ZainUnifiedBrainEngine.handleOwnerResume(zain, player.serverLevel(), data, player);
+                    ctx.getSource().sendSuccess(() -> Component.literal("§aUnified Brain autonomous activities RESUMED."), false);
+                    return 1;
+                }))
+                .then(Commands.literal("report").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                    ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
+                    if (zain == null) {
+                        ctx.getSource().sendFailure(Component.literal("§eZain is not currently spawned in this dimension."));
+                        return 0;
+                    }
+                    String report = com.zainai.brain.ZainCognitiveEngine.buildFullIntelligenceReport(zain.getUUID(), data);
+                    ctx.getSource().sendSuccess(() -> Component.literal("§b" + report), false);
                     return 1;
                 })))
             .then(Commands.literal("personality")
@@ -1437,7 +1449,7 @@ public final class ZainCommands {
                     ZainSavedData data = ZainSavedData.get(player.serverLevel());
                     ZainPersonality.PersonalityProfile prof = com.zainai.brain.ZainBrainCore.getEffectiveProfile(data);
                     ctx.getSource().sendSuccess(() -> Component.literal(
-                        "§bPersonality: §f" + prof.getLabel() + " §7— " + prof.getDescription()
+                        "§bPersonality: §f" + prof.formatWeightsSummary() + " §7— " + prof.getDescription()
                     ), false);
                     return 1;
                 })
@@ -1474,10 +1486,106 @@ public final class ZainCommands {
             }))
             .then(Commands.literal("history").executes(ctx -> {
                 ServerPlayer player = ctx.getSource().getPlayerOrException();
-                String msg = com.zainai.brain.ZainBrainCore.buildJournalSummary(ZainSavedData.get(player.serverLevel()), null, 15);
-                ctx.getSource().sendSuccess(() -> Component.literal("§7" + msg), false);
+                ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                String msg = com.zainai.brain.ZainBrainCore.buildJournalSummary(data, null, 15);
+                String chronicleLedger = data.getChronicle().buildLedgerReport(15);
+                ctx.getSource().sendSuccess(() -> Component.literal("§7" + msg + "\n§b" + chronicleLedger), false);
                 return 1;
             }))
+            .then(Commands.literal("chronicle")
+                .executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ZainSavedData data = ZainSavedData.get(player.serverLevel());
+                    String msg = data.getChronicle().buildLedgerReport(12);
+                    ctx.getSource().sendSuccess(() -> Component.literal("§b" + msg), false);
+                    return 1;
+                })
+                .then(Commands.literal("ledger").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    String msg = ZainSavedData.get(player.serverLevel()).getChronicle().buildLedgerReport(20);
+                    ctx.getSource().sendSuccess(() -> Component.literal("§b" + msg), false);
+                    return 1;
+                }))
+                .then(Commands.literal("spatial").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    String msg = ZainSavedData.get(player.serverLevel()).getChronicle().buildSpatialReport();
+                    ctx.getSource().sendSuccess(() -> Component.literal("§b" + msg), false);
+                    return 1;
+                }))
+                .then(Commands.literal("storage").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    String msg = ZainSavedData.get(player.serverLevel()).getChronicle().buildStorageReport();
+                    ctx.getSource().sendSuccess(() -> Component.literal("§b" + msg), false);
+                    return 1;
+                }))
+                .then(Commands.literal("projects").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    String msg = ZainSavedData.get(player.serverLevel()).getChronicle().buildProjectsReport();
+                    ctx.getSource().sendSuccess(() -> Component.literal("§b" + msg), false);
+                    return 1;
+                }))
+                .then(Commands.literal("deaths").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    String msg = ZainSavedData.get(player.serverLevel()).getChronicle().buildDeathsReport();
+                    ctx.getSource().sendSuccess(() -> Component.literal("§c" + msg), false);
+                    return 1;
+                }))
+                .then(Commands.literal("identity").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    String msg = ZainSavedData.get(player.serverLevel()).getChronicle().getIdentity().toSummaryLine();
+                    ctx.getSource().sendSuccess(() -> Component.literal("§b[World Identity] §f" + msg), false);
+                    return 1;
+                }))
+                .then(Commands.literal("session")
+                    .then(Commands.literal("start").executes(ctx -> {
+                        ServerPlayer player = ctx.getSource().getPlayerOrException();
+                        ServerLevel sl = player.serverLevel();
+                        long day = ZainCampaignManager.getWorldDay(sl);
+                        String dim = sl.dimension().location().toString();
+                        String msg = ZainSavedData.get(sl).getChronicle().buildSessionStartRecap(day, dim);
+                        ctx.getSource().sendSuccess(() -> Component.literal("§b" + msg), false);
+                        return 1;
+                    }))
+                    .then(Commands.literal("end").executes(ctx -> {
+                        ServerPlayer player = ctx.getSource().getPlayerOrException();
+                        ServerLevel sl = player.serverLevel();
+                        ZainSavedData data = ZainSavedData.get(sl);
+                        ZainEntity zain = ZainEntity.findExisting(sl);
+                        com.zainai.data.ZainWorldChronicle.SessionSnapshot snap =
+                            data.getChronicle().recordSessionEnd(sl, zain, data);
+                        ctx.getSource().sendSuccess(() -> Component.literal("§a" + snap.toFormattedSummary()), false);
+                        return 1;
+                    })))
+                .then(Commands.literal("log")
+                    .then(Commands.argument("type", StringArgumentType.word())
+                        .then(Commands.argument("summary", StringArgumentType.greedyString()).executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            ServerLevel sl = player.serverLevel();
+                            ZainSavedData data = ZainSavedData.get(sl);
+                            String rawType = StringArgumentType.getString(ctx, "type");
+                            String summary = StringArgumentType.getString(ctx, "summary");
+                            long day = ZainCampaignManager.getWorldDay(sl);
+                            String dim = sl.dimension().location().toString();
+                            com.zainai.data.ZainWorldChronicle.EventType evType =
+                                com.zainai.data.ZainWorldChronicle.EventType.fromString(rawType);
+                            com.zainai.data.ZainWorldChronicle.MilestoneEntry entry =
+                                data.getChronicle().appendMilestone(
+                                    day,
+                                    dim,
+                                    evType,
+                                    summary,
+                                    player.blockPosition().toShortString(),
+                                    com.zainai.data.ZainWorldChronicle.VerificationStatus.CONFIRMED,
+                                    "owner_command"
+                                );
+                            if (entry == null) {
+                                ctx.getSource().sendFailure(Component.literal("Summary cannot be blank."));
+                                return 0;
+                            }
+                            data.setDirty();
+                            ctx.getSource().sendSuccess(() -> Component.literal("§a[Chronicle Logged] §f" + entry.toShortLine()), false);
+                            return 1;
+                        })))))
             .then(Commands.literal("discoveries").executes(ctx -> {
                 ServerPlayer player = ctx.getSource().getPlayerOrException();
                 ZainSavedData data = ZainSavedData.get(player.serverLevel());
@@ -1642,9 +1750,9 @@ public final class ZainCommands {
             .then(Commands.literal("resume").executes(ctx -> {
                 ServerPlayer player = ctx.getSource().getPlayerOrException();
                 ZainSavedData data = ZainSavedData.get(player.serverLevel());
-                data.setAutonomyPaused(false);
                 ZainEntity zain = ZainEntity.findOrSummon(player.serverLevel(), player);
                 if (zain != null) zain.setAutonomous(true);
+                com.zainai.brain.ZainUnifiedBrainEngine.handleOwnerResume(zain, player.serverLevel(), data, player);
                 ctx.getSource().sendSuccess(() -> Component.literal("§aZain resumed active/autonomous tasks."), false);
                 return 1;
             }))

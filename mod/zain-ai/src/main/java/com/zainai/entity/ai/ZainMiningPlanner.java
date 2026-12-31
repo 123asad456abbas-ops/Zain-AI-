@@ -4,11 +4,14 @@ import com.zainai.config.ZainConfig;
 import com.zainai.data.ZainSavedData;
 import com.zainai.entity.ZainEntity;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -62,7 +65,7 @@ public final class ZainMiningPlanner {
             return new MiningSpec("diamond", -58, -64, 15, 3, false, false, false);
         }
         if (q.contains("redstone")) {
-            return new MiningSpec("redstone", -59, -64, 15, 3, false, false, false);
+            return new MiningSpec("redstone", -58, -64, 15, 3, false, false, false);
         }
         if (q.contains("lapis")) {
             return new MiningSpec("lapis", 0, -64, 64, 2, false, false, false);
@@ -71,7 +74,7 @@ public final class ZainMiningPlanner {
             return new MiningSpec("gold", -16, -64, 32, 3, false, false, false);
         }
         if (q.contains("emerald")) {
-            return new MiningSpec("emerald", 100, -16, 320, 3, true, false, false);
+            return new MiningSpec("emerald", 168, 100, 236, 3, true, false, false);
         }
         if (q.contains("copper")) {
             return new MiningSpec("copper", 48, -16, 112, 2, true, false, false);
@@ -80,7 +83,7 @@ public final class ZainMiningPlanner {
             return new MiningSpec("iron", 16, -64, 72, 2, true, false, false);
         }
         if (q.contains("coal") || q.contains("کوئلہ")) {
-            return new MiningSpec("coal", 48, 0, 320, 1, true, false, false);
+            return new MiningSpec("coal", 48, 16, 96, 1, true, false, false);
         }
         if (q.contains("wood") || q.contains("log") || q.contains("tree") || q.contains("لکڑی")
             || q.contains("dirt") || q.contains("grass") || q.contains("mitti")
@@ -91,16 +94,91 @@ public final class ZainMiningPlanner {
         return new MiningSpec(q, 16, -58, 64, 2, true, false, false);
     }
 
+    /**
+     * Checks whether the given position is in a mountain biome where high-elevation iron (Y=200-232)
+     * and emerald (Y=100-236) generate abundantly.
+     */
+    public static boolean isMountainBiome(ServerLevel level, BlockPos pos) {
+        if (level == null || pos == null || !level.hasChunkAt(pos)) return false;
+        Holder<Biome> holder = level.getBiome(pos);
+        if (holder.is(BiomeTags.IS_MOUNTAIN)) return true;
+        String path = holder.unwrapKey().map(k -> k.location().getPath()).orElse("");
+        return path.contains("peaks")
+            || path.contains("meadow")
+            || path.contains("slopes")
+            || path.contains("grove")
+            || path.contains("windswept");
+    }
+
+    /**
+     * Biome- and elevation-aware MiningSpec resolver. Keeps getSpec(String) intact for callers
+     * without world context.
+     */
+    public static MiningSpec resolveSpec(ServerLevel level, BlockPos pos, String rawTarget) {
+        MiningSpec base = getSpec(rawTarget);
+        if (level == null || pos == null || base.surfaceResource() || base.netherOnly()) {
+            return base;
+        }
+        int y = pos.getY();
+        boolean mountain = isMountainBiome(level, pos);
+        if ("iron".equals(base.resourceKey())) {
+            // High-yield mountain iron zone: only target Y=200-232 when already in a mountain biome high up.
+            // Never trigger upward staircasing from flat ground or underground just to reach Y=200-232.
+            if (mountain && y >= 180) {
+                int peakTarget = Math.max(200, Math.min(232, y));
+                return new MiningSpec("iron", peakTarget, 180, 256, 2, true, false, false);
+            }
+            return base;
+        }
+        if ("emerald".equals(base.resourceKey()) && mountain) {
+            int clamped = Math.max(100, Math.min(236, y));
+            return new MiningSpec("emerald", clamped, 100, 236, 3, true, false, false);
+        }
+        if ("coal".equals(base.resourceKey()) && y >= 16 && y <= 96) {
+            return new MiningSpec("coal", y, 16, 96, 1, true, false, false);
+        }
+        return base;
+    }
+
+    /**
+     * Returns whether an existing branch-mining hub sits inside a valid depth zone for the given ore.
+     */
+    public static boolean isHubValidForSpec(ServerLevel level, MiningSpec spec, BlockPos hub) {
+        if (spec == null || hub == null) return false;
+        int hy = hub.getY();
+        if ("iron".equals(spec.resourceKey())) {
+            boolean highMountainHub = level != null && isMountainBiome(level, hub) && hy >= 180 && hy <= 256;
+            boolean undergroundHub = hy >= -64 && hy <= 36;
+            return highMountainHub || undergroundHub;
+        }
+        if ("coal".equals(spec.resourceKey()) || "emerald".equals(spec.resourceKey())) {
+            return hy >= spec.minY() - 4 && hy <= spec.maxY() + 4;
+        }
+        return Math.abs(hy - spec.targetY()) <= 10;
+    }
+
     /** Human-readable Minecraft 1.20.1 ore depth table for chat and planning. */
     public static String getOreDepthSummary(MiningSpec spec) {
         if (spec == null || spec.surfaceResource()) return "surface";
+        if ("iron".equals(spec.resourceKey()) && spec.minY() >= 180) {
+            return "mountain high-yield Y=200-232 (target Y=" + spec.targetY() + ")";
+        }
+        if ("iron".equals(spec.resourceKey())) {
+            return "underground best Y=16 (mountains Y=200-232)";
+        }
+        if ("emerald".equals(spec.resourceKey())) {
+            return "mountain biomes Y=100-236";
+        }
+        if ("coal".equals(spec.resourceKey())) {
+            return "best Y=16-96";
+        }
         return "best Y=" + spec.targetY() + " (range Y=" + spec.minY() + " to " + spec.maxY() + ")";
     }
 
     public static String getAllOreDepthsGuide() {
-        return "MC 1.20.1 Best Ore Y-Levels: Coal=96/48, Copper=48, Iron=16 (mountains 232), "
-            + "Lapis=0, Gold=-16 (Badlands 32-256), Emerald=232 (mountains), "
-            + "Diamond=-58, Redstone=-59, Nether Quartz=45, Ancient Debris=15 (Nether).";
+        return "MC 1.20.1 Overworld Ore Y-Levels: Diamond=-58, Redstone=-58, Gold=-16, "
+            + "Lapis=0, Iron=16 (mountains 200-232), Copper=48, Coal=16-96, "
+            + "Emerald=100-236 (mountains), Nether Quartz=45, Ancient Debris=15 (Nether).";
     }
 
     /**
@@ -157,10 +235,10 @@ public final class ZainMiningPlanner {
         int currentY = zain.blockPosition().getY();
         int caveFails = data.getMiningCaveFailCount();
 
-        // Resume active branch hub ONLY if it matches this ore's optimal depth band and Zain is already down there
+        // Resume active branch hub ONLY if it matches this ore's valid depth band and Zain is nearby
         BlockPos hub = data.getMiningHubPos();
         if (hub != null && spec.resourceKey().equalsIgnoreCase(data.getMiningExpeditionTarget())
-            && Math.abs(hub.getY() - spec.targetY()) <= 8
+            && isHubValidForSpec(level, spec, hub)
             && Math.abs(currentY - hub.getY()) <= 10
             && zain.blockPosition().distSqr(hub) <= 64.0 * 64.0) {
             return Strategy.BRANCH_MINE;
@@ -182,23 +260,43 @@ public final class ZainMiningPlanner {
             return Strategy.BRANCH_MINE;
         }
 
-        // Iron: if high on the surface and no nearby cave opening (or cave already tried), staircase down to Y=16!
+        // Iron logic:
+        // - In mountain biomes at Y=200-232 (tolerance Y>=180): mine exposed mountainside/caves, then horizontal branch mine.
+        // - Underground around Y=16: explore nearby caves FIRST, then fall back to horizontal branch mining.
+        // - Below Y=6: stay horizontal (NEVER build an unnecessary staircase upward just for iron).
+        // - Above Y=36 outside high mountain band: check nearby caves (<= Y=70), else staircase down to Y=16.
         if ("iron".equals(spec.resourceKey())) {
-            if (currentY <= spec.targetY() + 6 && currentY >= spec.targetY() - 10) {
+            boolean inMountain = isMountainBiome(level, zain.blockPosition());
+            boolean underground = ZainOreVisibility.isUndergroundOrInCave(level, zain.blockPosition());
+            if (inMountain && currentY >= 180) {
+                if (caveFails < 2 && ZainOreVisibility.findNearbyCaveOpening(level, zain, data, 24) != null) {
+                    return Strategy.CAVE_EXPLORE;
+                }
                 return Strategy.BRANCH_MINE;
             }
-            if (caveFails < 1 && ZainOreVisibility.findNearbyCaveOpening(level, zain, data, 18) != null && currentY <= 68) {
+            if (underground && currentY <= 36 && currentY >= 6) {
+                if (caveFails < 2 && ZainOreVisibility.findNearbyCaveOpening(level, zain, data, 22) != null) {
+                    return Strategy.CAVE_EXPLORE;
+                }
+                return Strategy.BRANCH_MINE;
+            }
+            if (currentY < 6) {
+                if (caveFails < 2 && ZainOreVisibility.findNearbyCaveOpening(level, zain, data, 20) != null) {
+                    return Strategy.CAVE_EXPLORE;
+                }
+                return Strategy.BRANCH_MINE;
+            }
+            if (caveFails < 2 && currentY <= 70 && ZainOreVisibility.findNearbyCaveOpening(level, zain, data, 22) != null) {
                 return Strategy.CAVE_EXPLORE;
             }
-            if (currentY > spec.targetY() + 6) {
-                return Strategy.STAIRCASE_DOWN;
-            }
-            return Strategy.BRANCH_MINE;
+            return Strategy.STAIRCASE_DOWN;
         }
 
-        // Coal, copper, emerald prefer caves/mountains first until caves fail
+        // General Overworld ore search & coal/copper/emerald: prefer caves below Y=70 (or in mountain zone) first
         if (spec.preferCavesFirst() && caveFails < 2) {
-            if (ZainOreVisibility.findNearbyCaveOpening(level, zain, data, 20) != null || currentY <= 64) {
+            boolean goodCaveElevation = currentY <= 70
+                || ("emerald".equals(spec.resourceKey()) && isMountainBiome(level, zain.blockPosition()) && currentY >= 100);
+            if (ZainOreVisibility.findNearbyCaveOpening(level, zain, data, 22) != null || (goodCaveElevation && currentY <= 64)) {
                 return Strategy.CAVE_EXPLORE;
             }
         }
@@ -251,12 +349,16 @@ public final class ZainMiningPlanner {
             default -> "None";
         };
         int torches = zain != null ? ZainInventoryManager.countItem(zain.getBackpack(), Items.TORCH) : 0;
-        MiningSpec targetSpec = getSpec(target);
+        MiningSpec targetSpec = (zain != null && level != null)
+            ? resolveSpec(level, zain.blockPosition(), target)
+            : getSpec(target);
         int curY = zain != null ? zain.blockPosition().getY() : 0;
+        boolean inMountain = (zain != null && level != null) && isMountainBiome(level, zain.blockPosition());
         return String.format(
-            "Mining: %s | Now Y=%d -> %s (target %s) | Target: %s (collected %d) | Hub: %s | Branch #%d (depth %d) | Pickaxe: %s | Torches: %d | Caves seen: %d | Lava spots: %d | Done branches: %d%s",
+            "Mining: %s | Now Y=%d%s -> %s (target %s) | Target: %s (collected %d) | Hub: %s | Branch #%d (depth %d) | Pickaxe: %s | Torches: %d | Caves seen: %d | Lava spots: %d | Done branches: %d%s",
             strategy,
             curY,
+            inMountain ? " [Mountain]" : "",
             getOreDepthSummary(targetSpec),
             targetSpec.targetY(),
             target,

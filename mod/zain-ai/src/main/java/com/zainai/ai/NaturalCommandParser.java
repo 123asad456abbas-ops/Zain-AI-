@@ -15,10 +15,68 @@ public final class NaturalCommandParser {
 
     public record ParsedIntent(ZainState mode, String parameter, int count, String reply) {}
 
+    public enum SocialIntent {
+        APPROVAL,
+        REJECTION,
+        URGENT_INSTRUCTION,
+        DIRECT_COMMAND,
+        FUTURE_INTENTION,
+        QUESTION,
+        SUGGESTION,
+        JOKE_OR_CASUAL
+    }
+
     private NaturalCommandParser() {}
 
     public static ParsedIntent parse(String message) {
         return parse(message, false);
+    }
+
+    /**
+     * Classifies conversational intent (English + Roman Urdu + Urdu) so future plans
+     * like "kal hum castle banayenge" are never mistaken for immediate build commands.
+     */
+    public static SocialIntent classifySocialIntent(String message, boolean hasPendingApproval) {
+        if (message == null || message.isBlank()) return SocialIntent.JOKE_OR_CASUAL;
+        String m = message.toLowerCase(java.util.Locale.ROOT).replaceAll("[!.?,]+$", "").trim();
+        if (hasPendingApproval) {
+            if (containsExact(m, "yes", "y", "ok", "okay", "sure", "approved", "approve", "start",
+                "go", "go ahead", "do it", "haan", "han", "ji", "theek hai", "shuru karo")) {
+                return SocialIntent.APPROVAL;
+            }
+            if (containsExact(m, "no", "n", "nope", "nah", "nahi", "na", "deny", "decline",
+                "cancel", "skip", "mat karo", "rehne do")) {
+                return SocialIntent.REJECTION;
+            }
+        }
+        // Future intention MUST be checked BEFORE direct command so "kal hum castle banayenge" never starts now
+        if (containsAny(m, "tomorrow", "kal ", "baad mein", "baad me", "later ", "next time", "aglay din",
+            "banayenge", "karenge", "jayenge", "chalenge", "we will ", "we'll ", "i'll ", "plan to ", "someday", "کل ")) {
+            if (!containsAny(m, "abhi ", "now", "start now", "turant", "jaldi", "immediately")) {
+                return SocialIntent.FUTURE_INTENTION;
+            }
+        }
+        if (containsAny(m, "help", "urgent", "emergency", "jaldi", "turant", "bachao", "bacha lo", "quickly", "right now", "abhi ")) {
+            return SocialIntent.URGENT_INSTRUCTION;
+        }
+        if (message.contains("?") || containsAny(m, "what ", "where ", "why ", "how ", "when ", "who ",
+            "kya ", "kahan ", "kidhar ", "kyun ", "kaise ", "kab ", "kon ")) {
+            return SocialIntent.QUESTION;
+        }
+        if (containsAny(m, "maybe ", "should we ", "what if ", "shayad ", "kaisa rahega", "agar hum ", "how about ")) {
+            return SocialIntent.SUGGESTION;
+        }
+        if (parse(message, true) != null) {
+            return SocialIntent.DIRECT_COMMAND;
+        }
+        return SocialIntent.JOKE_OR_CASUAL;
+    }
+
+    private static boolean containsExact(String value, String... options) {
+        for (String o : options) {
+            if (value.equals(o)) return true;
+        }
+        return false;
     }
 
     /**

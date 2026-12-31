@@ -71,5 +71,17 @@ public final class ModNetwork {
         CHANNEL.registerMessage(id++, C2SAreaPresetActionPacket.class,
             C2SAreaPresetActionPacket::encode, C2SAreaPresetActionPacket::decode,
             C2SAreaPresetActionPacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+
+        CHANNEL.registerMessage(id++, C2SRequestDashboardPacket.class,
+            C2SRequestDashboardPacket::encode, C2SRequestDashboardPacket::decode,
+            C2SRequestDashboardPacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+
+        CHANNEL.registerMessage(id++, S2CDashboardDataPacket.class,
+            S2CDashboardDataPacket::encode, S2CDashboardDataPacket::decode,
+            S2CDashboardDataPacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+
+        CHANNEL.registerMessage(id++, C2SDashboardActionPacket.class,
+            C2SDashboardActionPacket::encode, C2SDashboardActionPacket::decode,
+            C2SDashboardActionPacket::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
     }
 }

@@ -228,7 +228,10 @@ public final class ZainPvpTactics {
         double critPref = mem != null ? mem.getTechniqueScore(oppKey, "crit_hit") : 0.55D;
         boolean enemyShielding = target.isBlocking();
         boolean critSafeEnv = !zain.isInWater() && !zain.isInLava() && !zain.onClimbable() && !zain.isPassenger();
+        double vertGap = Math.abs((target.getY() + target.getBbHeight() * 0.5D) - (zain.getY() + zain.getBbHeight() * 0.5D));
         boolean shouldTryCrit = advPvp && critSafeEnv && !enemyShielding
+            && vertGap <= 2.2D
+            && zain.hasLineOfSight(target)
             && zain.getHealth() >= zain.getMaxHealth() * 0.35f
             && dist >= 1.6D && dist <= reach + 1.15D
             && (critPref >= 0.35D || zain.getRandom().nextFloat() < 0.30f);

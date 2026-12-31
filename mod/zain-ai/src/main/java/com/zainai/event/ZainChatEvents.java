@@ -78,6 +78,25 @@ public final class ZainChatEvents {
             return;
         }
 
+        // Instant local handling of pending approval/rejection & future-intention detection (offline-safe!)
+        com.zainai.data.ZainSavedData chatData = com.zainai.data.ZainSavedData.get(player.serverLevel());
+        boolean hasPending = !chatData.getPendingPermissionKey().isEmpty();
+        NaturalCommandParser.SocialIntent social = NaturalCommandParser.classifySocialIntent(trimmed, hasPending);
+        if (hasPending) {
+            if (social == NaturalCommandParser.SocialIntent.APPROVAL) {
+                com.zainai.entity.ai.ZainProgressionHelper.approvePending(existing, player, chatData);
+                return;
+            }
+            if (social == NaturalCommandParser.SocialIntent.REJECTION) {
+                com.zainai.entity.ai.ZainProgressionHelper.denyPending(existing, chatData);
+                return;
+            }
+        }
+        if (social == NaturalCommandParser.SocialIntent.FUTURE_INTENTION) {
+            com.zainai.entity.ai.ZainLifeManager.tryCapturePromiseFromChat(chatData, trimmed);
+            com.zainai.brain.ZainCognitiveEngine.rememberShortTerm(existing.getUUID(), "Future plan noted: " + trimmed);
+        }
+
         if (!shouldZainRespond(player, existing, trimmed)) {
             return;
         }

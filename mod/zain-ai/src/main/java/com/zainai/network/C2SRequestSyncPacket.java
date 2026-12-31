@@ -23,8 +23,18 @@ public final class C2SRequestSyncPacket {
             if (player == null) return;
             ZainEntity zain = ZainEntity.findExisting(player.serverLevel());
             if (zain != null) {
-                zain.setOwner(player);
-                zain.syncSnapshotToOwner();
+                com.zainai.data.ZainSavedData data = com.zainai.data.ZainSavedData.get(player.serverLevel());
+                if (data.getOwnerUuid() == null) {
+                    zain.setOwner(player);
+                }
+                if (C2SZainCommandPacket.hasControlPermission(player, data)) {
+                    zain.syncSnapshotToOwner();
+                } else {
+                    ModNetwork.CHANNEL.send(
+                        net.minecraftforge.network.PacketDistributor.PLAYER.with(() -> player),
+                        S2CZainSyncPacket.fromEntity(zain, data)
+                    );
+                }
             }
         });
         ctx.setPacketHandled(true);

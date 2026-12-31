@@ -10,6 +10,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.AxeItem;
@@ -28,9 +29,11 @@ import net.minecraft.world.item.alchemy.PotionUtils;
 import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.phys.AABB;
 import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -819,8 +822,22 @@ public final class ZainInventoryManager {
         if (container == null) return 0;
         ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, true);
         SimpleContainer inv = zain.getBackpack();
-        int moved = 0;
+        int moved = pullFromOpenContainer(container, inv, item, maxCount);
 
+        if (moved > 0) {
+            container.setChanged();
+            inv.setChanged();
+            com.zainai.data.ZainSavedData.get(sl).markStorageDirty();
+        }
+        ZainEconomyManager.indexContainer(sl, pos, container);
+        ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, false);
+        return moved;
+    }
+
+    /** Shared item-transfer helper from an already-open container into a backpack (zero duplication). */
+    public static int pullFromOpenContainer(Container container, SimpleContainer inv, Item item, int maxCount) {
+        if (container == null || inv == null || item == null || maxCount <= 0) return 0;
+        int moved = 0;
         for (int c = 0; c < container.getContainerSize() && moved < maxCount; c++) {
             ItemStack cs = container.getItem(c);
             if (!cs.is(item)) continue;
@@ -834,17 +851,19 @@ public final class ZainInventoryManager {
                 if (cs.isEmpty()) container.setItem(c, ItemStack.EMPTY);
                 moved += actuallyAdded;
             }
-            if (!leftover.isEmpty()) break; // backpack full
+            if (!leftover.isEmpty()) break;
         }
-
-        if (moved > 0) {
-            container.setChanged();
-            inv.setChanged();
-            com.zainai.data.ZainSavedData.get(sl).markStorageDirty();
-        }
-        ZainEconomyManager.indexContainer(sl, pos, container);
-        ZainBlockInteractHelper.setContainerVisualOpen(sl, pos, false);
         return moved;
+    }
+
+    /** Shared lookup for live ground drops that are past Zain's own drop-ignore cooldown. */
+    public static List<ItemEntity> findPickupableDrops(ServerLevel sl, BlockPos center, double radius, long nowTick) {
+        if (sl == null || center == null) return List.of();
+        return sl.getEntitiesOfClass(
+            ItemEntity.class,
+            new AABB(center).inflate(radius),
+            it -> it.isAlive() && it.getPersistentData().getLong("ZainDroppedUntilTick") <= nowTick
+        );
     }
 
     /**
